@@ -39,7 +39,7 @@ def parse_search_expression(expression: str) -> tuple[SearchTerm, ...]:
         if anchor_end:
             token = token[:-1]
 
-        if token:
+        if token or (anchor_start and anchor_end):
             terms.append(
                 SearchTerm(
                     pattern=token,

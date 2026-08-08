@@ -39,3 +39,9 @@ class SearchExpressionTests(TestCase):
 
     def test_empty_expression_matches(self) -> None:
         self.assertTrue(matches_search_expression("anything", ""))
+
+    def test_anchored_empty_pattern(self) -> None:
+        self.assertTrue(matches_search_expression("", "^$"))
+        self.assertFalse(matches_search_expression("anything", "^$"))
+        self.assertFalse(matches_search_expression("", "-^$"))
+        self.assertTrue(matches_search_expression("anything", "-^$"))
