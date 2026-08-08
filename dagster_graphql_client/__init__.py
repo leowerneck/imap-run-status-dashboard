@@ -1,3 +1,33 @@
+from .asset_partition_history import (
+    AssetPartitionHistory,
+    AssetPartitionHistoryAssetOrErrorAsset,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistory,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEvent,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEventMetadataEntriesMetadataEntry,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEventMetadataEntriesTextMetadataEntry,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsMaterializationEvent,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEvent,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesMetadataEntry,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesTextMetadataEntry,
+    AssetPartitionHistoryAssetOrErrorAssetNotFoundError,
+)
+from .asset_partition_state import (
+    AssetPartitionState,
+    AssetPartitionStateAssetNodeOrErrorAssetNode,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetKey,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesDefaultPartitionStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRanges,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRangesSecondaryDimDefaultPartitionStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRangesSecondaryDimTimePartitionStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRangesSecondaryDimTimePartitionStatusesRanges,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesTimePartitionStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesTimePartitionStatusesRanges,
+    AssetPartitionStateAssetNodeOrErrorAssetNodePartitionDefinition,
+    AssetPartitionStateAssetNodeOrErrorAssetNodePartitionDefinitionDimensionTypes,
+    AssetPartitionStateAssetNodeOrErrorAssetNodePartitionKeysByDimension,
+    AssetPartitionStateAssetNodeOrErrorAssetNotFoundError,
+)
 from .asset_records import (
     AssetRecords,
     AssetRecordsAssetRecordsOrErrorAssetRecordConnection,
@@ -15,7 +45,12 @@ from .asset_status import (
 from .base_client import BaseClient
 from .base_model import BaseModel, Upload
 from .client import DagsterGraphQLClient
-from .enums import RunStatus
+from .enums import (
+    AssetMaterializationFailureReason,
+    AssetMaterializationFailureType,
+    PartitionRangeStatus,
+    RunStatus,
+)
 from .exceptions import (
     GraphQLClientError,
     GraphQLClientGraphQLError,
@@ -34,6 +69,34 @@ from .recent_failed_runs import (
 
 __all__ = [
     "AssetKeyInput",
+    "AssetMaterializationFailureReason",
+    "AssetMaterializationFailureType",
+    "AssetPartitionHistory",
+    "AssetPartitionHistoryAssetOrErrorAsset",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistory",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEvent",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEventMetadataEntriesMetadataEntry",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEventMetadataEntriesTextMetadataEntry",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsMaterializationEvent",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEvent",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesMetadataEntry",
+    "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesTextMetadataEntry",
+    "AssetPartitionHistoryAssetOrErrorAssetNotFoundError",
+    "AssetPartitionState",
+    "AssetPartitionStateAssetNodeOrErrorAssetNode",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetKey",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesDefaultPartitionStatuses",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatuses",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRanges",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRangesSecondaryDimDefaultPartitionStatuses",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRangesSecondaryDimTimePartitionStatuses",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatusesRangesSecondaryDimTimePartitionStatusesRanges",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesTimePartitionStatuses",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesTimePartitionStatusesRanges",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodePartitionDefinition",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodePartitionDefinitionDimensionTypes",
+    "AssetPartitionStateAssetNodeOrErrorAssetNodePartitionKeysByDimension",
+    "AssetPartitionStateAssetNodeOrErrorAssetNotFoundError",
     "AssetRecords",
     "AssetRecordsAssetRecordsOrErrorAssetRecordConnection",
     "AssetRecordsAssetRecordsOrErrorAssetRecordConnectionAssets",
@@ -52,6 +115,7 @@ __all__ = [
     "GraphQLClientGraphQLMultiError",
     "GraphQLClientHttpError",
     "GraphQLClientInvalidResponseError",
+    "PartitionRangeStatus",
     "RecentFailedRuns",
     "RecentFailedRunsRunsOrErrorInvalidPipelineRunsFilterError",
     "RecentFailedRunsRunsOrErrorPythonError",

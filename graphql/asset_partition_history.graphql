@@ -1,0 +1,50 @@
+query AssetPartitionHistory(
+  $assetKey: AssetKeyInput!
+  $partitions: [String!]
+  $cursor: String
+  $limit: Int!
+) {
+  assetOrError(assetKey: $assetKey) {
+    __typename
+    ... on Asset {
+      assetEventHistory(
+        partitions: $partitions
+        eventTypeSelectors: [FAILED_TO_MATERIALIZE, OBSERVATION]
+        cursor: $cursor
+        limit: $limit
+      ) {
+        results {
+          __typename
+          ... on FailedToMaterializeEvent {
+            partition
+            timestamp
+            materializationFailureType
+            materializationFailureReason
+            metadataEntries {
+              __typename
+              label
+              ... on TextMetadataEntry {
+                text
+              }
+            }
+          }
+          ... on ObservationEvent {
+            partition
+            timestamp
+            metadataEntries {
+              __typename
+              label
+              ... on TextMetadataEntry {
+                text
+              }
+            }
+          }
+        }
+        cursor
+      }
+    }
+    ... on AssetNotFoundError {
+      message
+    }
+  }
+}

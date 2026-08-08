@@ -1,5 +1,7 @@
 from typing import Any, Optional, Union
 
+from .asset_partition_history import AssetPartitionHistory
+from .asset_partition_state import AssetPartitionState
 from .asset_records import AssetRecords
 from .asset_status import AssetStatus
 from .base_client import BaseClient
@@ -13,6 +15,154 @@ def gql(q: str) -> str:
 
 
 class DagsterGraphQLClient(BaseClient):
+    def asset_partition_history(
+        self,
+        asset_key: AssetKeyInput,
+        limit: int,
+        partitions: Union[Optional[list[str]], UnsetType] = UNSET,
+        cursor: Union[Optional[str], UnsetType] = UNSET,
+        **kwargs: Any,
+    ) -> AssetPartitionHistory:
+        query = gql("""
+            query AssetPartitionHistory($assetKey: AssetKeyInput!, $partitions: [String!], $cursor: String, $limit: Int!) {
+              assetOrError(assetKey: $assetKey) {
+                __typename
+                ... on Asset {
+                  assetEventHistory(
+                    partitions: $partitions
+                    eventTypeSelectors: [FAILED_TO_MATERIALIZE, OBSERVATION]
+                    cursor: $cursor
+                    limit: $limit
+                  ) {
+                    results {
+                      __typename
+                      ... on FailedToMaterializeEvent {
+                        partition
+                        timestamp
+                        materializationFailureType
+                        materializationFailureReason
+                        metadataEntries {
+                          __typename
+                          label
+                          ... on TextMetadataEntry {
+                            text
+                          }
+                        }
+                      }
+                      ... on ObservationEvent {
+                        partition
+                        timestamp
+                        metadataEntries {
+                          __typename
+                          label
+                          ... on TextMetadataEntry {
+                            text
+                          }
+                        }
+                      }
+                    }
+                    cursor
+                  }
+                }
+                ... on AssetNotFoundError {
+                  message
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {
+            "assetKey": asset_key,
+            "partitions": partitions,
+            "cursor": cursor,
+            "limit": limit,
+        }
+        response = self.execute(
+            query=query,
+            operation_name="AssetPartitionHistory",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return AssetPartitionHistory.model_validate(data)
+
+    def asset_partition_state(
+        self, asset_key: AssetKeyInput, **kwargs: Any
+    ) -> AssetPartitionState:
+        query = gql("""
+            query AssetPartitionState($assetKey: AssetKeyInput!) {
+              assetNodeOrError(assetKey: $assetKey) {
+                __typename
+                ... on AssetNode {
+                  assetKey {
+                    path
+                  }
+                  partitionKeys
+                  partitionDefinition {
+                    dimensionTypes {
+                      name
+                      isPrimaryDimension
+                    }
+                  }
+                  partitionKeysByDimension {
+                    name
+                    partitionKeys
+                  }
+                  assetPartitionStatuses {
+                    __typename
+                    ... on DefaultPartitionStatuses {
+                      materializedPartitions
+                      materializingPartitions
+                      failedPartitions
+                      unmaterializedPartitions
+                    }
+                    ... on TimePartitionStatuses {
+                      ranges {
+                        startKey
+                        endKey
+                        status
+                      }
+                    }
+                    ... on MultiPartitionStatuses {
+                      primaryDimensionName
+                      ranges {
+                        primaryDimStartKey
+                        primaryDimEndKey
+                        secondaryDim {
+                          __typename
+                          ... on DefaultPartitionStatuses {
+                            materializedPartitions
+                            materializingPartitions
+                            failedPartitions
+                            unmaterializedPartitions
+                          }
+                          ... on TimePartitionStatuses {
+                            ranges {
+                              startKey
+                              endKey
+                              status
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+                ... on AssetNotFoundError {
+                  message
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {"assetKey": asset_key}
+        response = self.execute(
+            query=query,
+            operation_name="AssetPartitionState",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return AssetPartitionState.model_validate(data)
+
     def asset_records(
         self, limit: int, cursor: Union[Optional[str], UnsetType] = UNSET, **kwargs: Any
     ) -> AssetRecords:
