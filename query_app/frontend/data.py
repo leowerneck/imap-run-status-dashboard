@@ -1,9 +1,9 @@
 """Typed data access and view models for the asset-status UI."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
-from time import perf_counter, time
+from time import perf_counter
 from typing import TypedDict
 
 from dagster_graphql_client import DagsterGraphQLClient
@@ -93,12 +93,14 @@ class DagsterAssetsDataSource:
     def load_recent_status_rows(
         self,
         *,
-        hours: int,
+        start: datetime,
+        end: datetime,
         assets: tuple[AssetOption, ...],
     ) -> list[AssetStatusRow]:
         """Load recent partition activity without expanding every asset."""
         total_started = perf_counter()
-        since = time() - hours * 60 * 60
+        since = start.timestamp()
+        until = end.timestamp()
         asset_paths = frozenset(asset.path for asset in assets)
         latest: dict[tuple[tuple[str, ...], str], _ActivityRow] = {}
         run_pages = 0
@@ -110,6 +112,7 @@ class DagsterAssetsDataSource:
             while True:
                 result = client.recent_asset_activity(
                     since=since,
+                    until=until,
                     cursor=cursor,
                     limit=RUN_PAGE_SIZE,
                     event_limit=EVENT_PAGE_SIZE,
@@ -198,7 +201,8 @@ class DagsterAssetsDataSource:
 
             activity_elapsed = perf_counter() - activity_started
             reconcile_started = perf_counter()
-            _reconcile_native_statuses(client, latest)
+            if end >= datetime.now(UTC) - timedelta(minutes=5):
+                _reconcile_native_statuses(client, latest)
             reconcile_elapsed = perf_counter() - reconcile_started
 
         logger.info(

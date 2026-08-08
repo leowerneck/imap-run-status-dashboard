@@ -496,40 +496,148 @@ class AssetsStatusTable(UIElem):
         self.table.columns = self.columns
 
 
+class DateTimePickerDialog(UIElem):
+    """UTC date-and-time picker used by the range controls."""
+
+    def __init__(
+        self,
+        *,
+        title: str,
+        on_apply: Callable[[datetime], None],
+        on_cancel: Callable[[], None],
+    ) -> None:
+        self.dialog_title = title
+        self.on_apply = on_apply
+        self.on_cancel = on_cancel
+
+    def render(self) -> None:
+        with ui.dialog() as self.dialog, ui.card().classes("w-[44rem] max-w-full"):
+            ui.label(self.dialog_title).classes("text-lg font-semibold")
+            ui.label("Times are in UTC.").classes("text-sm text-slate-500")
+            with ui.row().classes("w-full items-start gap-4 flex-wrap"):
+                self.date_picker = ui.date(mask="YYYY-MM-DD")
+                self.time_picker = ui.time(mask="HH:mm:ss").props("with-seconds")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=self._cancel).props("flat no-caps")
+                ui.button("Apply", on_click=self._apply).props("unelevated no-caps")
+
+    def open(self, value: datetime) -> None:
+        value = value.astimezone(UTC)
+        self.date_picker.value = value.strftime("%Y-%m-%d")
+        self.time_picker.value = value.strftime("%H:%M:%S")
+        self.dialog.open()
+
+    def _apply(self) -> None:
+        if not self.date_picker.value or not self.time_picker.value:
+            ui.notify("Select both a date and time", type="negative")
+            return
+        value = datetime.fromisoformat(
+            f"{self.date_picker.value}T{self.time_picker.value}"
+        ).replace(tzinfo=UTC)
+        self.dialog.close()
+        self.on_apply(value)
+
+    def _cancel(self) -> None:
+        self.dialog.close()
+        self.on_cancel()
+
+
+class DaysBeforeDialog(UIElem):
+    """Prompt for a custom number of days before the selected end time."""
+
+    def __init__(
+        self,
+        *,
+        on_apply: Callable[[float], None],
+        on_cancel: Callable[[], None],
+    ) -> None:
+        self.on_apply = on_apply
+        self.on_cancel = on_cancel
+
+    def render(self) -> None:
+        with ui.dialog() as self.dialog, ui.card().classes("w-96 max-w-full"):
+            ui.label("Custom days before").classes("text-lg font-semibold")
+            self.days_input = ui.number(
+                label="Days before end",
+                value=3,
+                min=0,
+                step=0.25,
+            ).props("outlined")
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Cancel", on_click=self._cancel).props("flat no-caps")
+                ui.button("Apply", on_click=self._apply).props("unelevated no-caps")
+
+    def open(self, value: float) -> None:
+        self.days_input.value = value
+        self.dialog.open()
+
+    def _apply(self) -> None:
+        days = float(self.days_input.value or 0)
+        if days <= 0:
+            ui.notify("Days before must be greater than zero", type="negative")
+            return
+        self.dialog.close()
+        self.on_apply(days)
+
+    def _cancel(self) -> None:
+        self.dialog.close()
+        self.on_cancel()
+
+
 class AssetToolbar(UIElem):
     def __init__(
         self,
         *,
-        on_window_change: Callable[..., object],
+        on_start_change: Callable[..., object],
+        on_end_change: Callable[..., object],
         on_stale_filter_change: Callable[..., object],
         on_unpartitioned_asset_change: Callable[..., object],
         on_refresh: Callable[..., object],
     ) -> None:
-        self.on_window_change = on_window_change
+        self.on_start_change = on_start_change
+        self.on_end_change = on_end_change
         self.on_stale_filter_change = on_stale_filter_change
         self.on_unpartitioned_asset_change = on_unpartitioned_asset_change
         self.on_refresh = on_refresh
-        self.window_select: Select
+        self.start_select: Select
+        self.end_select: Select
         self.stale_filter_select: Select
         self.unpartitioned_asset_select: Select
         self.refresh_button: Button
 
     def render(self) -> None:
         with ui.row().classes("w-full items-end gap-3"):
-            self.window_select = (
+            self.start_select = (
                 ui.select(
                     options={
-                        24: "Past 24 hours",
-                        72: "Past 3 days",
-                        168: "Past 7 days",
-                        720: "Past 30 days",
+                        "days_1": "1 day before",
+                        "days_2": "2 days before",
+                        "days_3": "3 days before",
+                        "days_7": "7 days before",
+                        "days_14": "14 days before",
+                        "days_30": "30 days before",
+                        "custom_days": "Custom days before…",
+                        "custom_date": "Custom start date…",
                     },
-                    value=72,
-                    label="Activity window",
-                    on_change=self.on_window_change,
+                    value="days_3",
+                    label="Start timestamp",
+                    on_change=self.on_start_change,
                 )
                 .props("outlined")
-                .classes("w-48")
+                .classes("w-52")
+            )
+            self.end_select = (
+                ui.select(
+                    options={
+                        "now": "Now",
+                        "custom": "Custom end date…",
+                    },
+                    value="now",
+                    label="End timestamp",
+                    on_change=self.on_end_change,
+                )
+                .props("outlined")
+                .classes("w-52")
             )
             self.stale_filter_select = (
                 ui.select(
@@ -560,17 +668,28 @@ class AssetToolbar(UIElem):
             ).props("unelevated")
 
     def set_loading(self, loading: bool) -> None:
-        self.window_select.set_enabled(not loading)
+        self.start_select.set_enabled(not loading)
+        self.end_select.set_enabled(not loading)
         self.stale_filter_select.set_enabled(not loading)
         self.unpartitioned_asset_select.set_enabled(not loading)
         self.refresh_button.set_enabled(not loading)
+
+    def restore_start_value(self, value: str) -> None:
+        self.start_select.value = value
+
+    def restore_end_value(self, value: str) -> None:
+        self.end_select.value = value
 
 
 class AssetsStatusView(UIElem):
     def __init__(self, data_source: DagsterAssetsDataSource | None = None) -> None:
         self.data_source = data_source or DagsterAssetsDataSource()
         self.assets: list[AssetOption] = []
-        self.window_hours = 72
+        self.start_mode = "days_3"
+        self.end_mode = "now"
+        self.custom_days_before = 3.0
+        self.custom_start = datetime.now(UTC) - timedelta(days=3)
+        self.custom_end = datetime.now(UTC)
         self.toolbar: AssetToolbar
         self.summary: StatusSummary
         self.table: AssetsStatusTable
@@ -580,7 +699,8 @@ class AssetsStatusView(UIElem):
         with ui.column().classes("w-full max-w-screen-2xl mx-auto p-6 gap-5"):
             PageHeader().build()
             self.toolbar = AssetToolbar(
-                on_window_change=self._on_window_change,
+                on_start_change=self._on_start_change,
+                on_end_change=self._on_end_change,
                 on_stale_filter_change=self._on_stale_filter_change,
                 on_unpartitioned_asset_change=self._on_unpartitioned_asset_change,
                 on_refresh=self._refresh,
@@ -590,6 +710,20 @@ class AssetsStatusView(UIElem):
                 on_change=self._on_status_filter_change
             ).build()
             self.table = AssetsStatusTable().build()
+            self.start_dialog = DateTimePickerDialog(
+                title="Custom start date",
+                on_apply=self._set_custom_start,
+                on_cancel=lambda: self.toolbar.restore_start_value(self.start_mode),
+            ).build()
+            self.end_dialog = DateTimePickerDialog(
+                title="Custom end date",
+                on_apply=self._set_custom_end,
+                on_cancel=lambda: self.toolbar.restore_end_value(self.end_mode),
+            ).build()
+            self.days_dialog = DaysBeforeDialog(
+                on_apply=self._set_custom_days_before,
+                on_cancel=lambda: self.toolbar.restore_start_value(self.start_mode),
+            ).build()
         ui.timer(0, self._load_assets, once=True)
 
     async def _load_assets(self) -> None:
@@ -613,11 +747,28 @@ class AssetsStatusView(UIElem):
     async def _refresh(self) -> None:
         await self._load_all_assets()
 
-    async def _on_window_change(self, event: object) -> None:
-        value = getattr(event, "value", None)
-        if value is None:
+    async def _on_start_change(self, event: object) -> None:
+        value = str(getattr(event, "value", ""))
+        if value == "custom_days":
+            self.days_dialog.open(self.custom_days_before)
             return
-        self.window_hours = int(value)
+        if value == "custom_date":
+            end = self._selected_end()
+            self.start_dialog.open(self._selected_start(end))
+            return
+        if not value.startswith("days_"):
+            return
+        self.start_mode = value
+        await self._load_all_assets()
+
+    async def _on_end_change(self, event: object) -> None:
+        value = str(getattr(event, "value", ""))
+        if value == "custom":
+            self.end_dialog.open(self._selected_end())
+            return
+        if value != "now":
+            return
+        self.end_mode = value
         await self._load_all_assets()
 
     def _on_stale_filter_change(self, event: object) -> None:
@@ -636,27 +787,69 @@ class AssetsStatusView(UIElem):
         )
         self.summary.update(self.table.rows_in_stale_scope())
 
+    def _set_custom_start(self, value: datetime) -> None:
+        self.custom_start = value
+        self.start_mode = "custom_date"
+        self.toolbar.restore_start_value(self.start_mode)
+        ui.timer(0, self._load_all_assets, once=True)
+
+    def _set_custom_end(self, value: datetime) -> None:
+        self.custom_end = value
+        self.end_mode = "custom"
+        self.toolbar.restore_end_value(self.end_mode)
+        ui.timer(0, self._load_all_assets, once=True)
+
+    def _set_custom_days_before(self, value: float) -> None:
+        self.custom_days_before = value
+        self.start_mode = "custom_days"
+        self.toolbar.restore_start_value(self.start_mode)
+        ui.timer(0, self._load_all_assets, once=True)
+
+    def _selected_end(self) -> datetime:
+        return datetime.now(UTC) if self.end_mode == "now" else self.custom_end
+
+    def _selected_start(self, end: datetime) -> datetime:
+        if self.start_mode == "custom_date":
+            return self.custom_start
+        days = (
+            self.custom_days_before
+            if self.start_mode == "custom_days"
+            else float(self.start_mode.removeprefix("days_"))
+        )
+        return end - timedelta(days=days)
+
     async def _load_all_assets(self) -> None:
         total_started = perf_counter()
-        window_end = datetime.now(UTC)
-        window_start = window_end - timedelta(hours=self.window_hours)
+        window_end = self._selected_end()
+        window_start = self._selected_start(window_end)
+        if window_start >= window_end:
+            self._show_error(
+                "Could not load assets",
+                ValueError("start timestamp must be before end timestamp"),
+            )
+            return
         self.table.set_activity_window(window_start, window_end)
         self._set_loading(
             True,
-            f"Loading the past {self.window_hours} hours for all assets…",
+            "Loading all assets for the selected date range…",
         )
         try:
             data_started = perf_counter()
             rows = await run.io_bound(
                 self.data_source.load_recent_status_rows,
-                hours=self.window_hours,
+                start=window_start,
+                end=window_end,
                 assets=tuple(self.assets),
             )
             data_elapsed = perf_counter() - data_started
             ui_started = perf_counter()
             self.table.set_rows(rows)
             self.summary.update(self.table.rows_in_stale_scope())
-            self.loading_label.set_text(f"{len(rows):,} partitions loaded")
+            self.loading_label.set_text(
+                f"{len(rows):,} partitions loaded · "
+                f"{window_start.isoformat(timespec='seconds')} to "
+                f"{window_end.isoformat(timespec='seconds')}"
+            )
             ui_elapsed = perf_counter() - ui_started
             logger.info(
                 "Dashboard timing: background data %.3fs; UI application %.3fs; "
