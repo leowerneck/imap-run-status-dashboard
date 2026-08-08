@@ -360,7 +360,7 @@ class AssetsStatusTable(UIElem):
                 :href="props.row.asset_url"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="text-primary hover:underline"
+                class="text-blue-700 hover:text-blue-900 hover:underline"
               >{{ props.value }}</a>
             </q-td>
             """,
@@ -374,7 +374,7 @@ class AssetsStatusTable(UIElem):
                 :href="props.row.partition_url"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="text-primary hover:underline"
+                class="text-blue-700 hover:text-blue-900 hover:underline"
               >{{ props.value }}</a>
             </q-td>
             """,
