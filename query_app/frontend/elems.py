@@ -353,20 +353,53 @@ class AssetsStatusTable(UIElem):
         )
         self.table.on("header-click", self._on_header_click)
         self.table.add_slot(
+            "body-cell-asset",
+            """
+            <q-td :props="props">
+              <a
+                :href="props.row.asset_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-primary hover:underline"
+              >{{ props.value }}</a>
+            </q-td>
+            """,
+        )
+        self.table.add_slot(
+            "body-cell-partition",
+            """
+            <q-td :props="props">
+              <a
+                v-if="props.value"
+                :href="props.row.partition_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="text-primary hover:underline"
+              >{{ props.value }}</a>
+            </q-td>
+            """,
+        )
+        self.table.add_slot(
             "body-cell-status",
             """
             <q-td :props="props">
-              <q-badge
-                :color="({
-                  'materialized': 'positive',
-                  'materializing': 'info',
-                  'failed': 'negative',
-                  'skipped': 'warning',
-                  'not-run': 'grey-7',
-                })[props.value]"
-                :label="props.value"
-                outline
-              />
+              <a
+                :href="props.row.status_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <q-badge
+                  :color="({
+                    'materialized': 'positive',
+                    'materializing': 'info',
+                    'failed': 'negative',
+                    'skipped': 'warning',
+                    'not-run': 'grey-7',
+                  })[props.value]"
+                  :label="props.value"
+                  outline
+                />
+              </a>
             </q-td>
             """,
         )

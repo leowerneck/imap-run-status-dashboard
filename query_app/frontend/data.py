@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import logging
 from time import perf_counter
 from typing import TypedDict
+from urllib.parse import quote, urlencode
 
 from dagster_graphql_client import DagsterGraphQLClient
 from dagster_graphql_client.enums import (
@@ -17,7 +18,7 @@ from dagster_graphql_client.recent_asset_activity import (
 from dagster_graphql_client.run_asset_activity import (
     RunAssetActivityRunOrErrorRun as ActivityRun,
 )
-from demo_api import client_headers, graphql_url
+from demo_api import client_headers, dagster_ui_url, graphql_url
 from partition_classifier import PartitionCategory, get_native_partition_categories
 
 
@@ -43,6 +44,9 @@ class AssetStatusRow(TypedDict):
     status: str
     skip_reason: str
     missing_files: str
+    asset_url: str
+    partition_url: str
+    status_url: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,7 +247,8 @@ class DagsterAssetsDataSource:
         synthesis_elapsed = perf_counter() - synthesis_started
 
         serialization_started = perf_counter()
-        result = [_row_from_activity(row) for row in latest.values()]
+        ui_url = dagster_ui_url()
+        result = [_row_from_activity(row, ui_url) for row in latest.values()]
         serialization_elapsed = perf_counter() - serialization_started
         logger.info(
             "Dagster timing: not-run synthesis %.3fs (%d rows added)",
@@ -361,8 +366,17 @@ def _keep_latest(
         rows[key] = candidate
 
 
-def _row_from_activity(activity: _ActivityRow) -> AssetStatusRow:
+def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusRow:
     asset = " / ".join(activity.asset_path)
+    asset_route = "/".join(quote(segment, safe="") for segment in activity.asset_path)
+    asset_url = f"{ui_base_url}/assets/{asset_route}"
+    partition_query = {"view": "partitions"}
+    if activity.partition:
+        partition_query["partition"] = activity.partition
+    partition_url = f"{asset_url}?{urlencode(partition_query)}"
+    status_query = dict(partition_query)
+    if activity.partition:
+        status_query["showAllEvents"] = "true"
     return {
         "row_id": f"{asset}\0{activity.partition}",
         "asset": asset,
@@ -371,6 +385,9 @@ def _row_from_activity(activity: _ActivityRow) -> AssetStatusRow:
         "status": activity.status,
         "skip_reason": activity.skip_reason,
         "missing_files": activity.missing_files,
+        "asset_url": f"{asset_url}?view=overview",
+        "partition_url": partition_url,
+        "status_url": f"{asset_url}?{urlencode(status_query)}",
     }
 
 
