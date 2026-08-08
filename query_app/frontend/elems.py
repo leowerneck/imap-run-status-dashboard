@@ -607,9 +607,7 @@ class AssetsStatusView(UIElem):
             )
             self.table.set_rows(rows)
             self.summary.update(self.table.rows_in_stale_scope())
-            self.loading_label.set_text(
-                f"{len(rows):,} active partitions in the past {self.window_hours} hours"
-            )
+            self.loading_label.set_text(f"{len(rows):,} partitions loaded")
         except Exception as exc:
             self._show_error("Could not load assets", exc)
         finally:
