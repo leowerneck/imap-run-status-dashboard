@@ -1,8 +1,10 @@
 """Reusable NiceGUI elements for the Dagster query application."""
 
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 from typing import Self
 
 from nicegui import run, ui
@@ -15,6 +17,9 @@ from nicegui.elements.table import Table
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
 from .filtering import is_valid_regex, matches_regex, matches_search_expression
 from .partition_time import StalePartitionFiltering, include_partition
+
+
+logger = logging.getLogger("uvicorn.error.query_app.ui")
 
 
 class UIElem(ABC):
@@ -559,6 +564,7 @@ class AssetsStatusView(UIElem):
         ui.timer(0, self._load_assets, once=True)
 
     async def _load_assets(self) -> None:
+        started = perf_counter()
         self._set_loading(True, "Loading assets…")
         try:
             self.assets = await run.io_bound(self.data_source.list_assets)
@@ -566,6 +572,10 @@ class AssetsStatusView(UIElem):
                 await self._load_all_assets()
             else:
                 self.loading_label.set_text("No asset records found.")
+            logger.info(
+                "Dashboard timing: initial load %.3fs",
+                perf_counter() - started,
+            )
         except Exception as exc:
             self._show_error("Could not load assets", exc)
         finally:
@@ -592,6 +602,7 @@ class AssetsStatusView(UIElem):
         self.table.set_visible_statuses(statuses)
 
     async def _load_all_assets(self) -> None:
+        total_started = perf_counter()
         window_end = datetime.now(UTC)
         window_start = window_end - timedelta(hours=self.window_hours)
         self.table.set_activity_window(window_start, window_end)
@@ -600,14 +611,26 @@ class AssetsStatusView(UIElem):
             f"Loading the past {self.window_hours} hours for all assets…",
         )
         try:
+            data_started = perf_counter()
             rows = await run.io_bound(
                 self.data_source.load_recent_status_rows,
                 hours=self.window_hours,
                 assets=tuple(self.assets),
             )
+            data_elapsed = perf_counter() - data_started
+            ui_started = perf_counter()
             self.table.set_rows(rows)
             self.summary.update(self.table.rows_in_stale_scope())
             self.loading_label.set_text(f"{len(rows):,} partitions loaded")
+            ui_elapsed = perf_counter() - ui_started
+            logger.info(
+                "Dashboard timing: background data %.3fs; UI application %.3fs; "
+                "load total %.3fs (%d rows)",
+                data_elapsed,
+                ui_elapsed,
+                perf_counter() - total_started,
+                len(rows),
+            )
         except Exception as exc:
             self._show_error("Could not load assets", exc)
         finally:

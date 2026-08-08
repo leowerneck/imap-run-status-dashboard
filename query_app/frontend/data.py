@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from time import time
+import logging
+from time import perf_counter, time
 from typing import TypedDict
 
 from dagster_graphql_client import DagsterGraphQLClient
@@ -19,6 +20,8 @@ from dagster_graphql_client.run_asset_activity import (
 from demo_api import client_headers, graphql_url
 from partition_classifier import PartitionCategory, get_native_partition_categories
 
+
+logger = logging.getLogger("uvicorn.error.query_app.data")
 
 RUN_PAGE_SIZE = 100
 EVENT_PAGE_SIZE = 1_000
@@ -65,6 +68,7 @@ class DagsterAssetsDataSource:
     """Load asset information through the generated synchronous client."""
 
     def list_assets(self) -> list[AssetOption]:
+        started = perf_counter()
         with self._client() as client:
             assets = {
                 tuple(node.asset_key.path): AssetOption(
@@ -75,10 +79,16 @@ class DagsterAssetsDataSource:
                 )
                 for node in client.all_asset_definitions().asset_nodes
             }
-        return sorted(
+        result = sorted(
             assets.values(),
             key=lambda asset: asset.label.casefold(),
         )
+        logger.info(
+            "Dagster timing: asset definitions %.3fs (%d assets)",
+            perf_counter() - started,
+            len(result),
+        )
+        return result
 
     def load_recent_status_rows(
         self,
@@ -87,9 +97,14 @@ class DagsterAssetsDataSource:
         assets: tuple[AssetOption, ...],
     ) -> list[AssetStatusRow]:
         """Load recent partition activity without expanding every asset."""
+        total_started = perf_counter()
         since = time() - hours * 60 * 60
         asset_paths = frozenset(asset.path for asset in assets)
         latest: dict[tuple[tuple[str, ...], str], _ActivityRow] = {}
+        run_pages = 0
+        runs = 0
+        event_pages = 0
+        activity_started = perf_counter()
         with self._client() as client:
             cursor: str | None = None
             while True:
@@ -103,6 +118,8 @@ class DagsterAssetsDataSource:
                     raise RuntimeError(result.message)
                 if not result.results:
                     break
+                run_pages += 1
+                runs += len(result.results)
 
                 for run_record in result.results:
                     partition = next(
@@ -117,6 +134,7 @@ class DagsterAssetsDataSource:
                     event_cursor = run_record.event_connection.cursor
                     has_more = run_record.event_connection.has_more
                     while has_more:
+                        event_pages += 1
                         continuation = client.run_asset_activity(
                             run_id=run_record.run_id,
                             cursor=event_cursor,
@@ -178,15 +196,38 @@ class DagsterAssetsDataSource:
                     break
                 cursor = next_cursor
 
+            activity_elapsed = perf_counter() - activity_started
+            reconcile_started = perf_counter()
             _reconcile_native_statuses(client, latest)
+            reconcile_elapsed = perf_counter() - reconcile_started
 
+        logger.info(
+            "Dagster timing: recent activity %.3fs "
+            "(%d run pages, %d runs, %d continuation event pages, %d active rows)",
+            activity_elapsed,
+            run_pages,
+            runs,
+            event_pages,
+            len(latest),
+        )
+        logger.info(
+            "Dagster timing: native status reconciliation %.3fs (%d assets)",
+            reconcile_elapsed,
+            len({asset_path for asset_path, _partition in latest}),
+        )
+
+        synthesis_started = perf_counter()
+        not_run_count = 0
         for asset in assets:
             expected_partitions = (
                 asset.partition_keys if asset.is_partitioned else ("",)
             )
             for partition in expected_partitions:
+                key = (asset.path, partition)
+                if key not in latest:
+                    not_run_count += 1
                 latest.setdefault(
-                    (asset.path, partition),
+                    key,
                     _ActivityRow(
                         asset_path=asset.path,
                         partition=partition,
@@ -195,8 +236,24 @@ class DagsterAssetsDataSource:
                         status="not-run",
                     ),
                 )
+        synthesis_elapsed = perf_counter() - synthesis_started
 
-        return [_row_from_activity(row) for row in latest.values()]
+        serialization_started = perf_counter()
+        result = [_row_from_activity(row) for row in latest.values()]
+        serialization_elapsed = perf_counter() - serialization_started
+        logger.info(
+            "Dagster timing: not-run synthesis %.3fs (%d rows added)",
+            synthesis_elapsed,
+            not_run_count,
+        )
+        logger.info(
+            "Dagster timing: row serialization %.3fs; total data load %.3fs "
+            "(%d rows)",
+            serialization_elapsed,
+            perf_counter() - total_started,
+            len(result),
+        )
+        return result
 
     @staticmethod
     def _client() -> DagsterGraphQLClient:

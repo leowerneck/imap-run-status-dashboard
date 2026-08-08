@@ -14,4 +14,9 @@ def index() -> None:
 
 
 if __name__ in {"__main__", "__mp_main__"}:
-    ui.run(title="Dagster asset status", favicon="📊", reload=False)
+    ui.run(
+        title="Dagster asset status",
+        favicon="📊",
+        reload=False,
+        uvicorn_logging_level="info",
+    )
