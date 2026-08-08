@@ -1,5 +1,6 @@
 from typing import Any, Optional, Union
 
+from .all_asset_definitions import AllAssetDefinitions
 from .asset_partition_history import AssetPartitionHistory
 from .asset_partition_state import AssetPartitionState
 from .asset_records import AssetRecords
@@ -15,6 +16,30 @@ def gql(q: str) -> str:
 
 
 class DagsterGraphQLClient(BaseClient):
+    def all_asset_definitions(self, **kwargs: Any) -> AllAssetDefinitions:
+        query = gql("""
+            query AllAssetDefinitions {
+              assetNodes {
+                assetKey {
+                  path
+                }
+                isPartitioned
+                assetMaterializations(limit: 1) {
+                  timestamp
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {}
+        response = self.execute(
+            query=query,
+            operation_name="AllAssetDefinitions",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return AllAssetDefinitions.model_validate(data)
+
     def asset_partition_history(
         self,
         asset_key: AssetKeyInput,

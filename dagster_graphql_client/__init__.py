@@ -1,3 +1,9 @@
+from .all_asset_definitions import (
+    AllAssetDefinitions,
+    AllAssetDefinitionsAssetNodes,
+    AllAssetDefinitionsAssetNodesAssetKey,
+    AllAssetDefinitionsAssetNodesAssetMaterializations,
+)
 from .asset_partition_history import (
     AssetPartitionHistory,
     AssetPartitionHistoryAssetOrErrorAsset,
@@ -68,6 +74,10 @@ from .recent_failed_runs import (
 )
 
 __all__ = [
+    "AllAssetDefinitions",
+    "AllAssetDefinitionsAssetNodes",
+    "AllAssetDefinitionsAssetNodesAssetKey",
+    "AllAssetDefinitionsAssetNodesAssetMaterializations",
     "AssetKeyInput",
     "AssetMaterializationFailureReason",
     "AssetMaterializationFailureType",

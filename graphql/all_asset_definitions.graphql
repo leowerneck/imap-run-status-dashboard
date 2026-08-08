@@ -1,0 +1,11 @@
+query AllAssetDefinitions {
+  assetNodes {
+    assetKey {
+      path
+    }
+    isPartitioned
+    assetMaterializations(limit: 1) {
+      timestamp
+    }
+  }
+}
