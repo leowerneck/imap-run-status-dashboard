@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Self
 
 from nicegui import run, ui
@@ -14,6 +15,7 @@ from nicegui.elements.table import Table
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
 from .filtering import is_valid_regex, matches_regex, matches_search_expression
+from .partition_time import StalePartitionFiltering, include_partition
 
 
 class UIElem(ABC):
@@ -293,6 +295,9 @@ class AssetsStatusTable(UIElem):
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
         self.visible_statuses = set(StatusSummary.STATUSES) - {"not-run"}
+        self.stale_partition_filter = StalePartitionFiltering.ACTIVE_ONLY
+        self.window_start: datetime | None = None
+        self.window_end: datetime | None = None
         self.column_filters: dict[str, tuple[str, FilterValue]] = {}
         self.sort_column = "asset"
         self.sort_descending = False
@@ -375,17 +380,41 @@ class AssetsStatusTable(UIElem):
         self.visible_statuses = statuses
         self._apply_filters()
 
+    def set_stale_partition_filter(self, mode: StalePartitionFiltering) -> None:
+        self.stale_partition_filter = mode
+        self._apply_filters()
+
+    def set_activity_window(self, start: datetime, end: datetime) -> None:
+        self.window_start = start
+        self.window_end = end
+        self._apply_filters()
+
+    def rows_in_stale_scope(self) -> list[AssetStatusRow]:
+        return [row for row in self.all_rows if self._matches_stale_filter(row)]
+
     def _apply_filters(self) -> None:
         self.table.rows = [
             row
             for row in self.all_rows
-            if row["status"] in self.visible_statuses
+            if self._matches_stale_filter(row)
+            and row["status"] in self.visible_statuses
             and self._matches_column_filters(row)
         ]
         self.table.update()
 
     def set_filter(self, value: str) -> None:
         self.table.filter = value
+
+    def _matches_stale_filter(self, row: AssetStatusRow) -> bool:
+        if self.window_start is None or self.window_end is None:
+            return True
+        return include_partition(
+            row["partition"],
+            row["status"],
+            mode=self.stale_partition_filter,
+            window_start=self.window_start,
+            window_end=self.window_end,
+        )
 
     def _matches_column_filters(self, row: AssetStatusRow) -> bool:
         for column, (mode, expected) in self.column_filters.items():
@@ -458,15 +487,18 @@ class AssetToolbar(UIElem):
         *,
         on_asset_change: Callable[..., object],
         on_window_change: Callable[..., object],
+        on_stale_filter_change: Callable[..., object],
         on_refresh: Callable[..., object],
         on_filter_change: Callable[..., object],
     ) -> None:
         self.on_asset_change = on_asset_change
         self.on_window_change = on_window_change
+        self.on_stale_filter_change = on_stale_filter_change
         self.on_refresh = on_refresh
         self.on_filter_change = on_filter_change
         self.asset_select: Select
         self.window_select: Select
+        self.stale_filter_select: Select
         self.search: Input
         self.refresh_button: Button
 
@@ -496,6 +528,20 @@ class AssetToolbar(UIElem):
                 .props("outlined")
                 .classes("w-48")
             )
+            self.stale_filter_select = (
+                ui.select(
+                    options={
+                        StalePartitionFiltering.SHOW_ALL.value: "Show all",
+                        StalePartitionFiltering.ACTIVE_ONLY.value: "Active only",
+                        StalePartitionFiltering.HIDE_ALL.value: "Hide all",
+                    },
+                    value=StalePartitionFiltering.ACTIVE_ONLY.value,
+                    label="Stale partition filtering",
+                    on_change=self.on_stale_filter_change,
+                )
+                .props("outlined")
+                .classes("w-56")
+            )
             self.search = (
                 ui.input(
                     label="Filter rows",
@@ -519,6 +565,7 @@ class AssetToolbar(UIElem):
     def set_loading(self, loading: bool) -> None:
         self.asset_select.set_enabled(not loading)
         self.window_select.set_enabled(not loading)
+        self.stale_filter_select.set_enabled(not loading)
         self.refresh_button.set_enabled(not loading)
 
 
@@ -538,6 +585,7 @@ class AssetsStatusView(UIElem):
             self.toolbar = AssetToolbar(
                 on_asset_change=self._on_asset_change,
                 on_window_change=self._on_window_change,
+                on_stale_filter_change=self._on_stale_filter_change,
                 on_refresh=self._refresh,
                 on_filter_change=self._on_filter_change,
             ).build()
@@ -583,6 +631,13 @@ class AssetsStatusView(UIElem):
         if scope is not None:
             await self._load_scope(str(scope))
 
+    def _on_stale_filter_change(self, event: object) -> None:
+        value = getattr(event, "value", None)
+        if value is None:
+            return
+        self.table.set_stale_partition_filter(StalePartitionFiltering(str(value)))
+        self.summary.update(self.table.rows_in_stale_scope())
+
     def _on_filter_change(self, event: object) -> None:
         self.table.set_filter(getattr(event, "value", "") or "")
 
@@ -598,6 +653,9 @@ class AssetsStatusView(UIElem):
             label = asset.label
             assets = (asset,)
 
+        window_end = datetime.now(UTC)
+        window_start = window_end - timedelta(hours=self.window_hours)
+        self.table.set_activity_window(window_start, window_end)
         self._set_loading(
             True,
             f"Loading the past {self.window_hours} hours for {label}…",
@@ -609,7 +667,7 @@ class AssetsStatusView(UIElem):
                 assets=assets,
             )
             self.table.set_rows(rows)
-            self.summary.update(rows)
+            self.summary.update(self.table.rows_in_stale_scope())
             self.loading_label.set_text(
                 f"{len(rows):,} active partitions in the past {self.window_hours} hours"
             )
