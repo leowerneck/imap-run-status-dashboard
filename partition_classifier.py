@@ -1,0 +1,383 @@
+"""Classify Dagster asset partitions using generated GraphQL models."""
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from enum import StrEnum
+from itertools import islice
+from typing import Protocol
+
+from dagster_graphql_client import AssetKeyInput, DagsterGraphQLClient
+from dagster_graphql_client.asset_partition_history import (
+    AssetPartitionHistoryAssetOrErrorAsset as HistoryAsset,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEvent as FailedEvent,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEvent as ObservationEvent,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesTextMetadataEntry as ObservationTextMetadata,
+)
+from dagster_graphql_client.asset_partition_state import (
+    AssetPartitionStateAssetNodeOrErrorAssetNode as AssetNode,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesDefaultPartitionStatuses as DefaultStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatuses as MultiStatuses,
+    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesTimePartitionStatuses as TimeStatuses,
+)
+from dagster_graphql_client.enums import (
+    AssetMaterializationFailureType,
+    PartitionRangeStatus,
+)
+
+
+DEFAULT_HISTORY_PAGE_SIZE = 1_000
+DEFAULT_HISTORY_PARTITION_BATCH_SIZE = 500
+
+
+class PartitionCategory(StrEnum):
+    MATERIALIZED = "materialized"
+    MATERIALIZING = "materializing"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+    NEVER_RUN = "never-run"
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedPartition:
+    partition: str
+    timestamp: str
+    reason: str
+    metadata: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionCategories:
+    asset_key: tuple[str, ...]
+    materialized: tuple[str, ...]
+    materializing: tuple[str, ...]
+    failed: tuple[str, ...]
+    skipped: tuple[str, ...]
+    never_run: tuple[str, ...]
+    skipped_details: tuple[SkippedPartition, ...]
+
+    def for_category(self, category: PartitionCategory) -> tuple[str, ...]:
+        """Return partition keys belonging to a category."""
+        return {
+            PartitionCategory.MATERIALIZED: self.materialized,
+            PartitionCategory.MATERIALIZING: self.materializing,
+            PartitionCategory.FAILED: self.failed,
+            PartitionCategory.SKIPPED: self.skipped,
+            PartitionCategory.NEVER_RUN: self.never_run,
+        }[category]
+
+
+class PartitionClassificationError(RuntimeError):
+    """Raised when Dagster returns an unusable partition response."""
+
+
+class _DefaultStatuses(Protocol):
+    materialized_partitions: list[str]
+    materializing_partitions: list[str]
+    failed_partitions: list[str]
+    unmaterialized_partitions: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _SkipMarker:
+    timestamp: str
+    sort_key: float
+    skipped: bool
+    reason: str
+    metadata: tuple[tuple[str, str], ...]
+
+
+def classify_asset_partitions(
+    client: DagsterGraphQLClient,
+    asset_key: Sequence[str],
+    *,
+    history_page_size: int = DEFAULT_HISTORY_PAGE_SIZE,
+    history_partition_batch_size: int = DEFAULT_HISTORY_PARTITION_BATCH_SIZE,
+) -> PartitionCategories:
+    """Sort every partition for an asset into one mutually exclusive category."""
+    if history_page_size < 1 or history_partition_batch_size < 1:
+        raise ValueError("History page and batch sizes must be positive")
+
+    key_input = AssetKeyInput(path=list(asset_key))
+    state_result = client.asset_partition_state(asset_key=key_input).asset_node_or_error
+    if not isinstance(state_result, AssetNode):
+        raise PartitionClassificationError(state_result.message)
+
+    native = _native_partition_categories(state_result)
+    partition_order = state_result.partition_keys
+    native_keys = set().union(*native.values())
+    missing = set(partition_order) - native_keys
+    markers = _load_skip_markers(
+        client,
+        key_input,
+        partition_order,
+        missing,
+        page_size=history_page_size,
+        partition_batch_size=history_partition_batch_size,
+    )
+    skipped = {partition for partition, marker in markers.items() if marker.skipped}
+    never_run = missing - skipped
+
+    def ordered(keys: set[str]) -> tuple[str, ...]:
+        return tuple(partition for partition in partition_order if partition in keys)
+
+    skipped_details = tuple(
+        SkippedPartition(
+            partition=partition,
+            timestamp=markers[partition].timestamp,
+            reason=markers[partition].reason,
+            metadata=markers[partition].metadata,
+        )
+        for partition in partition_order
+        if partition in skipped
+    )
+    return PartitionCategories(
+        asset_key=tuple(state_result.asset_key.path),
+        materialized=ordered(native[PartitionCategory.MATERIALIZED]),
+        materializing=ordered(native[PartitionCategory.MATERIALIZING]),
+        failed=ordered(native[PartitionCategory.FAILED]),
+        skipped=ordered(skipped),
+        never_run=ordered(never_run),
+        skipped_details=skipped_details,
+    )
+
+
+def _native_partition_categories(
+    node: AssetNode,
+) -> dict[PartitionCategory, set[str]]:
+    categories = {
+        PartitionCategory.MATERIALIZED: set[str](),
+        PartitionCategory.MATERIALIZING: set[str](),
+        PartitionCategory.FAILED: set[str](),
+    }
+    statuses = node.asset_partition_statuses
+
+    if isinstance(statuses, DefaultStatuses):
+        _merge_default_statuses(categories, statuses)
+    elif isinstance(statuses, TimeStatuses):
+        for status_range in statuses.ranges:
+            category = _category_for_range_status(status_range.status)
+            categories[category].update(
+                _keys_in_range(
+                    node.partition_keys, status_range.start_key, status_range.end_key
+                )
+            )
+    elif isinstance(statuses, MultiStatuses):
+        _merge_multi_statuses(categories, node, statuses)
+    else:  # pragma: no cover - generated union makes this defensive only
+        raise PartitionClassificationError(
+            f"Unsupported partition status type: {type(statuses).__name__}"
+        )
+
+    overlaps = (
+        categories[PartitionCategory.MATERIALIZED]
+        & categories[PartitionCategory.MATERIALIZING]
+        | categories[PartitionCategory.MATERIALIZED]
+        & categories[PartitionCategory.FAILED]
+        | categories[PartitionCategory.MATERIALIZING]
+        & categories[PartitionCategory.FAILED]
+    )
+    if overlaps:
+        raise PartitionClassificationError(
+            f"Dagster returned overlapping native statuses for: {sorted(overlaps)!r}"
+        )
+    return categories
+
+
+def _merge_default_statuses(
+    categories: dict[PartitionCategory, set[str]], statuses: _DefaultStatuses
+) -> None:
+    categories[PartitionCategory.MATERIALIZED].update(statuses.materialized_partitions)
+    categories[PartitionCategory.MATERIALIZING].update(
+        statuses.materializing_partitions
+    )
+    categories[PartitionCategory.FAILED].update(statuses.failed_partitions)
+
+
+def _merge_multi_statuses(
+    categories: dict[PartitionCategory, set[str]],
+    node: AssetNode,
+    statuses: MultiStatuses,
+) -> None:
+    dimensions = {
+        dimension.name: dimension.partition_keys
+        for dimension in node.partition_keys_by_dimension
+    }
+    dimension_order = (
+        [dimension.name for dimension in node.partition_definition.dimension_types]
+        if node.partition_definition
+        else list(dimensions)
+    )
+    if len(dimension_order) != 2 or statuses.primary_dimension_name not in dimensions:
+        raise PartitionClassificationError(
+            "Dagster multipartition status decoding requires exactly two dimensions"
+        )
+
+    primary_name = statuses.primary_dimension_name
+    secondary_name = next(name for name in dimension_order if name != primary_name)
+    primary_keys = dimensions[primary_name]
+    secondary_keys = dimensions[secondary_name]
+    known_composite_keys = set(node.partition_keys)
+
+    def composite_key(primary: str, secondary: str) -> str:
+        values = {primary_name: primary, secondary_name: secondary}
+        key = "|".join(values[name] for name in dimension_order)
+        if key not in known_composite_keys:
+            raise PartitionClassificationError(
+                f"Could not map multipartition dimensions to key {key!r}"
+            )
+        return key
+
+    for primary_range in statuses.ranges:
+        primary_values = _keys_in_range(
+            primary_keys,
+            primary_range.primary_dim_start_key,
+            primary_range.primary_dim_end_key,
+        )
+        secondary_categories = {
+            PartitionCategory.MATERIALIZED: set[str](),
+            PartitionCategory.MATERIALIZING: set[str](),
+            PartitionCategory.FAILED: set[str](),
+        }
+        secondary = primary_range.secondary_dim
+        if secondary.typename__ == "DefaultPartitionStatuses":
+            _merge_default_statuses(secondary_categories, secondary)
+        else:
+            for status_range in secondary.ranges:
+                category = _category_for_range_status(status_range.status)
+                secondary_categories[category].update(
+                    _keys_in_range(
+                        secondary_keys, status_range.start_key, status_range.end_key
+                    )
+                )
+
+        for category, categorized_secondary_keys in secondary_categories.items():
+            categories[category].update(
+                composite_key(primary, secondary_key)
+                for primary in primary_values
+                for secondary_key in categorized_secondary_keys
+            )
+
+
+def _keys_in_range(keys: Sequence[str], start: str, end: str) -> list[str]:
+    try:
+        start_index = keys.index(start)
+        end_index = keys.index(end)
+    except ValueError as exc:
+        raise PartitionClassificationError(
+            f"Partition range endpoint is absent from returned keys: {start!r}..{end!r}"
+        ) from exc
+    if start_index > end_index:
+        raise PartitionClassificationError(
+            f"Reversed partition range: {start!r}..{end!r}"
+        )
+    return list(keys[start_index : end_index + 1])
+
+
+def _category_for_range_status(status: PartitionRangeStatus) -> PartitionCategory:
+    return {
+        PartitionRangeStatus.MATERIALIZED: PartitionCategory.MATERIALIZED,
+        PartitionRangeStatus.MATERIALIZING: PartitionCategory.MATERIALIZING,
+        PartitionRangeStatus.FAILED: PartitionCategory.FAILED,
+    }[status]
+
+
+def _load_skip_markers(
+    client: DagsterGraphQLClient,
+    asset_key: AssetKeyInput,
+    partition_order: Sequence[str],
+    missing: set[str],
+    *,
+    page_size: int,
+    partition_batch_size: int,
+) -> dict[str, _SkipMarker]:
+    markers: dict[str, _SkipMarker] = {}
+    missing_in_order = (
+        partition for partition in partition_order if partition in missing
+    )
+
+    for partition_batch in _batched(missing_in_order, partition_batch_size):
+        cursor: str | None = None
+        while True:
+            result = client.asset_partition_history(
+                asset_key=asset_key,
+                partitions=list(partition_batch),
+                cursor=cursor,
+                limit=page_size,
+            ).asset_or_error
+            if not isinstance(result, HistoryAsset):
+                raise PartitionClassificationError(result.message)
+
+            history = result.asset_event_history
+            for event in history.results:
+                marker = _skip_marker(event)
+                if marker is None or event.partition not in missing:
+                    continue
+                existing = markers.get(event.partition)
+                if existing is None or marker.sort_key > existing.sort_key:
+                    markers[event.partition] = marker
+
+            next_cursor = history.cursor
+            if not history.results or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+
+    return markers
+
+
+def _skip_marker(event: object) -> _SkipMarker | None:
+    if isinstance(event, FailedEvent):
+        metadata = tuple(
+            (entry.label, entry.text)
+            for entry in event.metadata_entries
+            if hasattr(entry, "text")
+        )
+        return _SkipMarker(
+            timestamp=event.timestamp,
+            sort_key=_timestamp_sort_key(event.timestamp),
+            skipped=(
+                event.materialization_failure_type
+                is AssetMaterializationFailureType.SKIPPED
+            ),
+            reason=event.materialization_failure_reason.value,
+            metadata=metadata,
+        )
+
+    if isinstance(event, ObservationEvent):
+        status = next(
+            (
+                entry.text
+                for entry in event.metadata_entries
+                if isinstance(entry, ObservationTextMetadata)
+                and entry.label.casefold() == "status"
+            ),
+            None,
+        )
+        if status is None:
+            return None
+        metadata = tuple(
+            (entry.label, entry.text)
+            for entry in event.metadata_entries
+            if isinstance(entry, ObservationTextMetadata)
+        )
+        return _SkipMarker(
+            timestamp=event.timestamp,
+            sort_key=_timestamp_sort_key(event.timestamp),
+            skipped=status.casefold().startswith("skipped"),
+            reason=status,
+            metadata=metadata,
+        )
+    return None
+
+
+def _timestamp_sort_key(timestamp: str) -> float:
+    try:
+        return float(timestamp)
+    except ValueError:
+        return datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp()
+
+
+def _batched(values: Iterable[str], size: int) -> Iterable[tuple[str, ...]]:
+    iterator = iter(values)
+    while batch := tuple(islice(iterator, size)):
+        yield batch

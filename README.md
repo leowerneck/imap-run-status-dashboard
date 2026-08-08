@@ -54,3 +54,28 @@ The example pages through every asset record, converts the paths to generated
 queries runs whose failed state was updated in the last 24 hours. GraphQL union
 errors and successful results are handled with generated model types; application
 code never parses response dictionaries.
+
+## Classify asset partitions
+
+`partition_classifier.py` divides every partition into exactly one of
+`materialized`, `materializing`, `failed`, `skipped`, or `never-run`:
+
+```python
+from dagster_graphql_client import DagsterGraphQLClient
+from demo_api import client_headers, graphql_url
+from partition_classifier import classify_asset_partitions
+
+with DagsterGraphQLClient(url=graphql_url(), headers=client_headers()) as client:
+    categories = classify_asset_partitions(client, ["my_asset"])
+
+print(categories.skipped)
+print(categories.never_run)
+for detail in categories.skipped_details:
+    print(detail.partition, detail.reason, detail.metadata)
+```
+
+The classifier reads Dagster's native compressed status representation for
+static, dynamic, time-window, and two-dimensional multipartitions. It then
+batches and paginates historical-event requests only for missing partitions.
+Native `FailedToMaterializeEvent` records marked `SKIPPED` are recognized, as
+are observation events whose `status` text metadata begins with `Skipped`.
