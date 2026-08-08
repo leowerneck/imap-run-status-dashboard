@@ -64,7 +64,7 @@ class StatusFilterCard(UIElem):
         self.count_label: Label
 
     def render(self) -> None:
-        self.card = ui.card().classes(self._classes())
+        self.card = ui.card().classes(replace=self._classes())
         self.card.props("role=button tabindex=0")
         self.card.tooltip(f"Toggle {self.status} partitions")
         self.card.on("click", self._toggle)
