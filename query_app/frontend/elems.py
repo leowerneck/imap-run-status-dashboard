@@ -13,6 +13,7 @@ from nicegui.elements.select import Select
 from nicegui.elements.table import Table
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
+from .filtering import matches_search_expression
 
 
 class UIElem(ABC):
@@ -144,19 +145,26 @@ class ColumnMenu(UIElem):
             ui.separator()
             self.mode_select = ui.select(
                 options={
-                    "contains": "Contains",
+                    "pattern": "Pattern",
+                    "one_of": "One of",
                     "empty": "Is empty",
                     "not_empty": "Is not empty",
                 },
-                value="contains",
+                value="pattern",
                 label="Filter mode",
                 on_change=self._mode_changed,
             ).classes("w-full")
             self.text_input = (
-                ui.input(label="Filter value")
+                ui.input(
+                    label="Pattern",
+                    placeholder="^prefix* -excluded suffix$",
+                )
                 .props("outlined clearable")
                 .classes("w-full")
             )
+            self.pattern_help = ui.label(
+                "Use * as a wildcard, ^/$ to anchor, - to exclude, and spaces for AND."
+            ).classes("text-xs text-slate-500")
             self.status_select = (
                 ui.select(
                     options=list(StatusSummary.STATUSES),
@@ -185,7 +193,14 @@ class ColumnMenu(UIElem):
     ) -> None:
         self.column = column
         self.title.set_text(label)
-        mode, value = current_filter or ("contains", "")
+        mode, value = current_filter or ("pattern", "")
+        self.mode_select.options = {
+            "pattern": "Pattern",
+            **({"one_of": "One of"} if column == "status" else {}),
+            "empty": "Is empty",
+            "not_empty": "Is not empty",
+        }
+        self.mode_select.update()
         self.mode_select.set_value(mode)
         if column == "status":
             selected = (
@@ -201,9 +216,9 @@ class ColumnMenu(UIElem):
         self._update_filter_control_visibility()
 
     def _update_filter_control_visibility(self) -> None:
-        contains = self.mode_select.value == "contains"
-        self.text_input.set_visibility(contains and self.column != "status")
-        self.status_select.set_visibility(contains and self.column == "status")
+        self.text_input.set_visibility(self.mode_select.value == "pattern")
+        self.pattern_help.set_visibility(self.mode_select.value == "pattern")
+        self.status_select.set_visibility(self.mode_select.value == "one_of")
 
     def _sort_ascending(self) -> None:
         self.on_sort(self.column, False)
@@ -219,7 +234,7 @@ class ColumnMenu(UIElem):
 
     def _apply_filter(self) -> None:
         mode = str(self.mode_select.value)
-        if mode == "contains" and self.column == "status":
+        if mode == "one_of":
             value: FilterValue = tuple(self.status_select.value or [])
         elif mode == "empty":
             value = "(empty)"
@@ -227,7 +242,7 @@ class ColumnMenu(UIElem):
             value = "(not empty)"
         else:
             value = str(self.text_input.value or "")
-        if mode != "contains" or value:
+        if mode not in {"pattern", "one_of"} or value:
             self.on_filter(self.column, mode, value)
         else:
             self.on_clear_filter(self.column)
@@ -368,12 +383,11 @@ class AssetsStatusTable(UIElem):
     def _matches_column_filters(self, row: AssetStatusRow) -> bool:
         for column, (mode, expected) in self.column_filters.items():
             actual = str(row[column])
-            if mode == "contains":
-                if isinstance(expected, tuple):
-                    if actual not in expected:
-                        return False
-                elif expected.casefold() not in actual.casefold():
+            if mode == "pattern" and isinstance(expected, str):
+                if not matches_search_expression(actual, expected):
                     return False
+            if mode == "one_of" and actual not in expected:
+                return False
             if mode == "empty" and actual:
                 return False
             if mode == "not_empty" and not actual:
