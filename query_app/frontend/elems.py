@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Self
 
 from nicegui import run, ui
+from nicegui.events import GenericEventArguments
 from nicegui.elements.button import Button
 from nicegui.elements.input import Input
 from nicegui.elements.label import Label
@@ -137,15 +138,116 @@ class AssetsStatusTable(UIElem):
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
         self.visible_statuses = set(StatusSummary.STATUSES) - {"not-run"}
+        self.column_filters: dict[str, tuple[str, str]] = {}
+        self.sort_column = "asset"
+        self.sort_descending = False
+        self.columns = [
+            {
+                **column,
+                "sortable": False,
+                "filter_value": "",
+                "sort_direction": "asc" if column["name"] == "asset" else "",
+            }
+            for column in self.COLUMNS
+        ]
 
     def render(self) -> None:
         self.table = ui.table(
-            columns=self.COLUMNS,
+            columns=self.columns,
             rows=[],
             row_key="row_id",
             pagination={"rowsPerPage": 25, "sortBy": "asset"},
         ).classes("w-full shadow-none border rounded-lg")
         self.table.props("flat bordered separator=horizontal wrap-cells")
+        self.table.add_slot(
+            "header-cell",
+            """
+            <q-th :props="props" class="cursor-pointer">
+              <div class="row items-center no-wrap q-gutter-xs">
+                <span>{{ props.col.label }}</span>
+                <q-icon
+                  v-if="props.col.filter_value"
+                  name="filter_alt"
+                  color="primary"
+                  size="xs"
+                />
+                <q-icon
+                  v-if="props.col.sort_direction"
+                  :name="props.col.sort_direction === 'asc' ? 'arrow_upward' : 'arrow_downward'"
+                  color="primary"
+                  size="xs"
+                />
+                <q-icon name="expand_more" size="xs" />
+              </div>
+              <q-menu>
+                <q-list dense style="min-width: 240px">
+                  <q-item
+                    clickable v-close-popup
+                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'sort_asc'})"
+                  >
+                    <q-item-section avatar><q-icon name="arrow_upward" /></q-item-section>
+                    <q-item-section>Sort ascending</q-item-section>
+                  </q-item>
+                  <q-item
+                    clickable v-close-popup
+                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'sort_desc'})"
+                  >
+                    <q-item-section avatar><q-icon name="arrow_downward" /></q-item-section>
+                    <q-item-section>Sort descending</q-item-section>
+                  </q-item>
+                  <q-item
+                    clickable v-close-popup
+                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'clear_sort'})"
+                  >
+                    <q-item-section avatar><q-icon name="sort_by_alpha" /></q-item-section>
+                    <q-item-section>Clear sorting</q-item-section>
+                  </q-item>
+                  <q-separator />
+                  <div class="q-pa-sm" @click.stop>
+                    <q-input
+                      dense outlined clearable debounce="250"
+                      label="Contains"
+                      :model-value="props.col.filter_value"
+                      @update:model-value="$parent.$emit('column-filter', {column: props.col.name, value: $event})"
+                    />
+                  </div>
+                  <template v-if="props.col.name === 'status'">
+                    <q-item-label header>Choose status</q-item-label>
+                    <q-item
+                      v-for="status in ['materialized', 'materializing', 'failed', 'skipped', 'not-run']"
+                      :key="status" clickable v-close-popup
+                      @click="$parent.$emit('column-filter', {column: props.col.name, value: status})"
+                    >
+                      <q-item-section>{{ status }}</q-item-section>
+                    </q-item>
+                  </template>
+                  <q-separator />
+                  <q-item
+                    clickable v-close-popup
+                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'filter_empty'})"
+                  >
+                    <q-item-section>Show empty values</q-item-section>
+                  </q-item>
+                  <q-item
+                    clickable v-close-popup
+                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'filter_not_empty'})"
+                  >
+                    <q-item-section>Show non-empty values</q-item-section>
+                  </q-item>
+                  <q-item
+                    clickable v-close-popup
+                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'clear_filter'})"
+                  >
+                    <q-item-section avatar><q-icon name="filter_alt_off" /></q-item-section>
+                    <q-item-section>Clear filter</q-item-section>
+                  </q-item>
+                </q-list>
+              </q-menu>
+            </q-th>
+            """,
+        )
+        self.table.on("column-action", self._on_column_action)
+        self.table.on("column-filter", self._on_column_filter)
         self.table.add_slot(
             "body-cell-status",
             """
@@ -167,20 +269,89 @@ class AssetsStatusTable(UIElem):
 
     def set_rows(self, rows: list[AssetStatusRow]) -> None:
         self.all_rows = rows
-        self._apply_status_filter()
+        self._apply_filters()
 
     def set_visible_statuses(self, statuses: set[str]) -> None:
         self.visible_statuses = statuses
-        self._apply_status_filter()
+        self._apply_filters()
 
-    def _apply_status_filter(self) -> None:
+    def _apply_filters(self) -> None:
         self.table.rows = [
-            row for row in self.all_rows if row["status"] in self.visible_statuses
+            row
+            for row in self.all_rows
+            if row["status"] in self.visible_statuses
+            and self._matches_column_filters(row)
         ]
         self.table.update()
 
     def set_filter(self, value: str) -> None:
         self.table.filter = value
+
+    def _matches_column_filters(self, row: AssetStatusRow) -> bool:
+        for column, (mode, expected) in self.column_filters.items():
+            actual = str(row[column])
+            if mode == "contains" and expected.casefold() not in actual.casefold():
+                return False
+            if mode == "empty" and actual:
+                return False
+            if mode == "not_empty" and not actual:
+                return False
+        return True
+
+    def _on_column_filter(self, event: GenericEventArguments) -> None:
+        args = event.args
+        column = str(args["column"])
+        value = str(args.get("value") or "")
+        if value:
+            self.column_filters[column] = ("contains", value)
+        else:
+            self.column_filters.pop(column, None)
+        self._refresh_column_metadata()
+        self._apply_filters()
+
+    def _on_column_action(self, event: GenericEventArguments) -> None:
+        args = event.args
+        column = str(args["column"])
+        action = str(args["action"])
+        if action == "sort_asc":
+            self._set_sort(column, descending=False)
+        elif action == "sort_desc":
+            self._set_sort(column, descending=True)
+        elif action == "clear_sort":
+            self._set_sort("", descending=False)
+        elif action == "filter_empty":
+            self.column_filters[column] = ("empty", "(empty)")
+            self._refresh_column_metadata()
+            self._apply_filters()
+        elif action == "filter_not_empty":
+            self.column_filters[column] = ("not_empty", "(not empty)")
+            self._refresh_column_metadata()
+            self._apply_filters()
+        elif action == "clear_filter":
+            self.column_filters.pop(column, None)
+            self._refresh_column_metadata()
+            self._apply_filters()
+
+    def _set_sort(self, column: str, *, descending: bool) -> None:
+        self.sort_column = column
+        self.sort_descending = descending
+        pagination = dict(self.table.pagination)
+        pagination["sortBy"] = column or None
+        pagination["descending"] = descending
+        self.table.pagination = pagination
+        self._refresh_column_metadata()
+        self.table.update()
+
+    def _refresh_column_metadata(self) -> None:
+        for column in self.columns:
+            name = str(column["name"])
+            column["filter_value"] = self.column_filters.get(name, ("", ""))[1]
+            column["sort_direction"] = (
+                ("desc" if self.sort_descending else "asc")
+                if name == self.sort_column
+                else ""
+            )
+        self.table.columns = self.columns
 
 
 class AssetToolbar(UIElem):
