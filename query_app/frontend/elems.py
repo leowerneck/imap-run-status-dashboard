@@ -35,29 +35,73 @@ class PageHeader(UIElem):
             ).classes("text-sm text-slate-500")
 
 
+class StatusFilterCard(UIElem):
+    ACTIVE_CLASSES = {
+        "materialized": "border-green-400 bg-green-50 text-green-900",
+        "materializing": "border-blue-400 bg-blue-50 text-blue-900",
+        "failed": "border-red-400 bg-red-50 text-red-900",
+        "skipped": "border-amber-400 bg-amber-50 text-amber-900",
+        "never-run": "border-slate-400 bg-slate-100 text-slate-900",
+    }
+    BASE_CLASSES = (
+        "min-w-36 px-4 py-3 shadow-none border-2 cursor-pointer "
+        "select-none transition-all duration-150"
+    )
+    INACTIVE_CLASSES = "border-slate-200 bg-white text-slate-400 opacity-50"
+
+    def __init__(self, status: str, on_toggle: Callable[[str], None]) -> None:
+        self.status = status
+        self.on_toggle = on_toggle
+        self.active = True
+        self.count_label: Label
+
+    def render(self) -> None:
+        self.card = ui.card().classes(self._classes())
+        self.card.props("role=button tabindex=0")
+        self.card.tooltip(f"Toggle {self.status} partitions")
+        self.card.on("click", self._toggle)
+        with self.card:
+            ui.label(self.status).classes("text-xs uppercase tracking-wide")
+            self.count_label = ui.label("0").classes("text-2xl font-semibold")
+
+    def set_count(self, count: int) -> None:
+        self.count_label.set_text(str(count))
+
+    def _toggle(self) -> None:
+        self.active = not self.active
+        self.card.classes(replace=self._classes())
+        self.on_toggle(self.status)
+
+    def _classes(self) -> str:
+        state_classes = (
+            self.ACTIVE_CLASSES[self.status] if self.active else self.INACTIVE_CLASSES
+        )
+        return f"{self.BASE_CLASSES} {state_classes}"
+
+
 class StatusSummary(UIElem):
     STATUSES = ("materialized", "materializing", "failed", "skipped", "never-run")
 
-    def __init__(self) -> None:
-        self.labels: dict[str, Label] = {}
+    def __init__(self, on_change: Callable[[set[str]], None]) -> None:
+        self.on_change = on_change
+        self.cards: dict[str, StatusFilterCard] = {}
 
     def render(self) -> None:
         with ui.row().classes("w-full gap-3 flex-wrap"):
             for status in self.STATUSES:
-                with ui.card().classes("min-w-36 px-4 py-3 shadow-none border"):
-                    ui.label(status).classes(
-                        "text-xs uppercase tracking-wide text-slate-500"
-                    )
-                    self.labels[status] = ui.label("0").classes(
-                        "text-2xl font-semibold text-slate-900"
-                    )
+                self.cards[status] = StatusFilterCard(
+                    status, self._status_toggled
+                ).build()
 
     def update(self, rows: list[AssetStatusRow]) -> None:
         counts = {status: 0 for status in self.STATUSES}
         for row in rows:
             counts[row["status"]] += 1
-        for status, label in self.labels.items():
-            label.set_text(str(counts[status]))
+        for status, card in self.cards.items():
+            card.set_count(counts[status])
+
+    def _status_toggled(self, _status: str) -> None:
+        self.on_change({status for status, card in self.cards.items() if card.active})
 
 
 class AssetsStatusTable(UIElem):
@@ -91,6 +135,8 @@ class AssetsStatusTable(UIElem):
 
     def __init__(self) -> None:
         self.table: Table
+        self.all_rows: list[AssetStatusRow] = []
+        self.visible_statuses = set(StatusSummary.STATUSES)
 
     def render(self) -> None:
         self.table = ui.table(
@@ -120,7 +166,17 @@ class AssetsStatusTable(UIElem):
         )
 
     def set_rows(self, rows: list[AssetStatusRow]) -> None:
-        self.table.rows = rows
+        self.all_rows = rows
+        self._apply_status_filter()
+
+    def set_visible_statuses(self, statuses: set[str]) -> None:
+        self.visible_statuses = statuses
+        self._apply_status_filter()
+
+    def _apply_status_filter(self) -> None:
+        self.table.rows = [
+            row for row in self.all_rows if row["status"] in self.visible_statuses
+        ]
         self.table.update()
 
     def set_filter(self, value: str) -> None:
@@ -195,7 +251,9 @@ class AssetsStatusView(UIElem):
                 on_filter_change=self._on_filter_change,
             ).build()
             self.loading_label = ui.label().classes("text-sm text-slate-500")
-            self.summary = StatusSummary().build()
+            self.summary = StatusSummary(
+                on_change=self._on_status_filter_change
+            ).build()
             self.table = AssetsStatusTable().build()
         ui.timer(0, self._load_assets, once=True)
 
@@ -227,6 +285,9 @@ class AssetsStatusView(UIElem):
 
     def _on_filter_change(self, event: object) -> None:
         self.table.set_filter(getattr(event, "value", "") or "")
+
+    def _on_status_filter_change(self, statuses: set[str]) -> None:
+        self.table.set_visible_statuses(statuses)
 
     async def _load_asset(self, asset_index: int) -> None:
         asset = self.assets[asset_index]
