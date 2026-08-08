@@ -4,5 +4,6 @@ query AllAssetDefinitions {
       path
     }
     isPartitioned
+    partitionKeys
   }
 }

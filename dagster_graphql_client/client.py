@@ -26,6 +26,7 @@ class DagsterGraphQLClient(BaseClient):
                   path
                 }
                 isPartitioned
+                partitionKeys
               }
             }
             """)

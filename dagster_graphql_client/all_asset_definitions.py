@@ -10,6 +10,7 @@ class AllAssetDefinitions(BaseModel):
 class AllAssetDefinitionsAssetNodes(BaseModel):
     asset_key: "AllAssetDefinitionsAssetNodesAssetKey" = Field(alias="assetKey")
     is_partitioned: bool = Field(alias="isPartitioned")
+    partition_keys: list[str] = Field(alias="partitionKeys")
 
 
 class AllAssetDefinitionsAssetNodesAssetKey(BaseModel):
