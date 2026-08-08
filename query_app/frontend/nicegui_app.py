@@ -8,9 +8,10 @@ class AppView(UIElem):
         self.assets_status_view = AssetsStatusView().build()
 
 
-def main():
-    app_view = AppView().build()
+@ui.page("/")
+def index() -> None:
+    AppView().build()
 
 
 if __name__ in {"__main__", "__mp_main__"}:
-    ui.run(main)
+    ui.run(title="Dagster asset status", favicon="📊", reload=False)
