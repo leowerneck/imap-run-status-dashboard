@@ -1,19 +1,34 @@
 """Typed data access and view models for the asset-status UI."""
 
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from time import time
 from typing import TypedDict
 
-from dagster_graphql_client import (
-    AssetRecordsAssetRecordsOrErrorAssetRecordConnection,
-    DagsterGraphQLClient,
+from dagster_graphql_client import DagsterGraphQLClient
+from dagster_graphql_client.enums import (
+    AssetMaterializationFailureType,
+    RunStatus,
+)
+from dagster_graphql_client.recent_asset_activity import (
+    RecentAssetActivityRunsOrErrorRuns as RecentRuns,
+)
+from dagster_graphql_client.run_asset_activity import (
+    RunAssetActivityRunOrErrorRun as ActivityRun,
 )
 from demo_api import client_headers, graphql_url
-from partition_classifier import PartitionCategories, classify_asset_partitions
 
 
-ASSET_PAGE_SIZE = 1_000
+RUN_PAGE_SIZE = 100
+EVENT_PAGE_SIZE = 1_000
+ACTIVE_RUN_STATUSES = {
+    RunStatus.QUEUED,
+    RunStatus.NOT_STARTED,
+    RunStatus.MANAGED,
+    RunStatus.STARTING,
+    RunStatus.STARTED,
+    RunStatus.CANCELING,
+}
 
 
 class AssetStatusRow(TypedDict):
@@ -31,7 +46,17 @@ class AssetOption:
     label: str
     path: tuple[str, ...]
     is_partitioned: bool | None
-    latest_materialization_timestamp: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ActivityRow:
+    asset_path: tuple[str, ...]
+    partition: str
+    timestamp: str
+    sort_timestamp: float
+    status: str
+    skip_reason: str = ""
+    missing_files: str = ""
 
 
 class DagsterAssetsDataSource:
@@ -44,131 +69,108 @@ class DagsterAssetsDataSource:
                     label=" / ".join(node.asset_key.path),
                     path=tuple(node.asset_key.path),
                     is_partitioned=node.is_partitioned,
-                    latest_materialization_timestamp=(
-                        node.asset_materializations[0].timestamp
-                        if node.asset_materializations
-                        else None
-                    ),
                 )
                 for node in client.all_asset_definitions().asset_nodes
             }
-            for path in self._iter_asset_record_paths(client):
-                key = tuple(path)
-                assets.setdefault(
-                    key,
-                    AssetOption(
-                        label=" / ".join(path),
-                        path=key,
-                        is_partitioned=None,
-                        latest_materialization_timestamp=None,
-                    ),
-                )
         return sorted(
             assets.values(),
             key=lambda asset: asset.label.casefold(),
         )
 
-    def load_status_rows(self, asset: AssetOption) -> list[AssetStatusRow]:
-        if asset.is_partitioned is not True:
-            return rows_for_unpartitioned_asset(asset)
-        with self._client() as client:
-            categories = classify_asset_partitions(client, asset.path)
-        return rows_for_categories(categories)
-
-    def load_all_status_rows(
-        self, assets: tuple[AssetOption, ...]
+    def load_recent_status_rows(
+        self,
+        *,
+        hours: int,
+        asset_paths: frozenset[tuple[str, ...]] | None = None,
     ) -> list[AssetStatusRow]:
-        """Classify multiple assets while reusing one HTTP client connection pool."""
-        rows: list[AssetStatusRow] = []
+        """Load recent partition activity without expanding every asset."""
+        since = time() - hours * 60 * 60
+        latest: dict[tuple[tuple[str, ...], str], _ActivityRow] = {}
         with self._client() as client:
-            for asset in assets:
-                if asset.is_partitioned is True:
-                    categories = classify_asset_partitions(client, asset.path)
-                    rows.extend(rows_for_categories(categories))
-                else:
-                    rows.extend(rows_for_unpartitioned_asset(asset))
-        return rows
+            cursor: str | None = None
+            while True:
+                result = client.recent_asset_activity(
+                    since=since,
+                    cursor=cursor,
+                    limit=RUN_PAGE_SIZE,
+                    event_limit=EVENT_PAGE_SIZE,
+                ).runs_or_error
+                if not isinstance(result, RecentRuns):
+                    raise RuntimeError(result.message)
+                if not result.results:
+                    break
+
+                for run_record in result.results:
+                    partition = next(
+                        (
+                            tag.value
+                            for tag in run_record.tags
+                            if tag.key == "dagster/partition"
+                        ),
+                        "",
+                    )
+                    events = list(run_record.event_connection.events)
+                    event_cursor = run_record.event_connection.cursor
+                    has_more = run_record.event_connection.has_more
+                    while has_more:
+                        continuation = client.run_asset_activity(
+                            run_id=run_record.run_id,
+                            cursor=event_cursor,
+                            limit=EVENT_PAGE_SIZE,
+                        ).run_or_error
+                        if not isinstance(continuation, ActivityRun):
+                            raise RuntimeError(continuation.message)
+                        connection = continuation.event_connection
+                        events.extend(connection.events)
+                        if connection.cursor == event_cursor:
+                            break
+                        event_cursor = connection.cursor
+                        has_more = connection.has_more
+
+                    terminal_keys: set[tuple[tuple[str, ...], str]] = set()
+                    for event in events:
+                        activity = _activity_from_event(event, partition)
+                        if activity is not None:
+                            terminal_keys.add((activity.asset_path, activity.partition))
+                            _keep_latest(latest, activity, asset_paths)
+
+                    if run_record.status in ACTIVE_RUN_STATUSES:
+                        planned_paths = {
+                            tuple(event.asset_key.path)
+                            for event in events
+                            if event.typename__ == "AssetMaterializationPlannedEvent"
+                            and event.asset_key is not None
+                        }
+                        selected_paths = {
+                            tuple(selection.path)
+                            for selection in run_record.asset_selection or []
+                        }
+                        for path in planned_paths | selected_paths:
+                            if (path, partition) in terminal_keys:
+                                continue
+                            updated = run_record.update_time or since
+                            _keep_latest(
+                                latest,
+                                _ActivityRow(
+                                    asset_path=path,
+                                    partition=partition,
+                                    timestamp=_format_unix_seconds(updated),
+                                    sort_timestamp=updated,
+                                    status="materializing",
+                                ),
+                                asset_paths,
+                            )
+
+                next_cursor = result.results[-1].run_id
+                if len(result.results) < RUN_PAGE_SIZE or next_cursor == cursor:
+                    break
+                cursor = next_cursor
+
+        return [_row_from_activity(row) for row in latest.values()]
 
     @staticmethod
     def _client() -> DagsterGraphQLClient:
         return DagsterGraphQLClient(url=graphql_url(), headers=client_headers())
-
-    @staticmethod
-    def _iter_asset_record_paths(
-        client: DagsterGraphQLClient,
-    ) -> Iterator[list[str]]:
-        cursor: str | None = None
-        while True:
-            result = client.asset_records(
-                cursor=cursor, limit=ASSET_PAGE_SIZE
-            ).asset_records_or_error
-            if not isinstance(
-                result, AssetRecordsAssetRecordsOrErrorAssetRecordConnection
-            ):
-                raise RuntimeError(result.message)
-
-            for asset in result.assets:
-                yield asset.key.path
-
-            next_cursor = result.cursor
-            if not next_cursor or next_cursor == cursor:
-                return
-            cursor = next_cursor
-
-
-def rows_for_unpartitioned_asset(asset: AssetOption) -> list[AssetStatusRow]:
-    """Represent an unpartitioned asset as one row with an empty partition."""
-    timestamp = asset.latest_materialization_timestamp
-    # A record-only asset necessarily has historical state even if its definition
-    # (and therefore its precise partitioning metadata) no longer exists.
-    materialized = timestamp is not None or asset.is_partitioned is None
-    return [
-        {
-            "row_id": f"{asset.label}\0",
-            "asset": asset.label,
-            "partition": "",
-            "update_timestamp": _format_dagster_timestamp(timestamp)
-            if timestamp
-            else "",
-            "status": "materialized" if materialized else "never-run",
-            "skip_reason": "",
-            "missing_files": "",
-        }
-    ]
-
-
-def rows_for_categories(categories: PartitionCategories) -> list[AssetStatusRow]:
-    """Flatten classified partitions into rows accepted by NiceGUI's table."""
-    asset = " / ".join(categories.asset_key)
-    skipped_details = {
-        detail.partition: detail for detail in categories.skipped_details
-    }
-    rows: list[AssetStatusRow] = []
-
-    for status, partitions in (
-        ("materializing", categories.materializing),
-        ("failed", categories.failed),
-        ("skipped", categories.skipped),
-        ("never-run", categories.never_run),
-        ("materialized", categories.materialized),
-    ):
-        for partition in partitions:
-            detail = skipped_details.get(partition)
-            metadata = dict(detail.metadata) if detail else {}
-            rows.append(
-                {
-                    "row_id": f"{asset}\0{partition}",
-                    "asset": asset,
-                    "partition": partition,
-                    "update_timestamp": (
-                        _format_dagster_timestamp(detail.timestamp) if detail else ""
-                    ),
-                    "status": status,
-                    "skip_reason": detail.reason if detail else "",
-                    "missing_files": metadata.get("missing_files", ""),
-                }
-            )
-    return rows
 
 
 def _format_dagster_timestamp(value: str) -> str:
@@ -178,3 +180,87 @@ def _format_dagster_timestamp(value: str) -> str:
     except ValueError:
         return value
     return datetime.fromtimestamp(numeric / 1_000, tz=UTC).isoformat(timespec="seconds")
+
+
+def _format_unix_seconds(value: float) -> str:
+    return datetime.fromtimestamp(value, tz=UTC).isoformat(timespec="seconds")
+
+
+def _activity_from_event(event: object, run_partition: str) -> _ActivityRow | None:
+    typename = getattr(event, "typename__", "")
+    if typename not in {
+        "MaterializationEvent",
+        "FailedToMaterializeEvent",
+        "ObservationEvent",
+    }:
+        return None
+    asset_key = getattr(event, "asset_key", None)
+    if asset_key is None:
+        return None
+
+    timestamp = event.timestamp
+    partition = event.partition or run_partition
+    status = "materialized"
+    reason = ""
+    missing_files = ""
+
+    if typename == "FailedToMaterializeEvent":
+        status = (
+            "skipped"
+            if event.materialization_failure_type
+            is AssetMaterializationFailureType.SKIPPED
+            else "failed"
+        )
+        reason = (
+            event.materialization_failure_reason.value if status == "skipped" else ""
+        )
+        metadata = _text_metadata(event.metadata_entries)
+        missing_files = metadata.get("missing_files", "") if status == "skipped" else ""
+    elif typename == "ObservationEvent":
+        metadata = _text_metadata(event.metadata_entries)
+        observation_status = metadata.get("status", "")
+        if not observation_status.casefold().startswith("skipped"):
+            return None
+        status = "skipped"
+        reason = observation_status
+        missing_files = metadata.get("missing_files", "")
+
+    return _ActivityRow(
+        asset_path=tuple(asset_key.path),
+        partition=partition,
+        timestamp=_format_dagster_timestamp(timestamp),
+        sort_timestamp=float(timestamp) / 1_000,
+        status=status,
+        skip_reason=reason,
+        missing_files=missing_files,
+    )
+
+
+def _text_metadata(entries: list[object]) -> dict[str, str]:
+    return {entry.label: entry.text for entry in entries if hasattr(entry, "text")}
+
+
+def _keep_latest(
+    rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
+    candidate: _ActivityRow,
+    asset_paths: frozenset[tuple[str, ...]] | None,
+) -> None:
+    if asset_paths is not None and candidate.asset_path not in asset_paths:
+        return
+    key = (candidate.asset_path, candidate.partition)
+    existing = rows.get(key)
+    if existing is None or candidate.sort_timestamp >= existing.sort_timestamp:
+        rows[key] = candidate
+
+
+def _row_from_activity(activity: _ActivityRow) -> AssetStatusRow:
+    asset = " / ".join(activity.asset_path)
+    return {
+        "row_id": f"{asset}\0{activity.partition}",
+        "asset": asset,
+        "partition": activity.partition,
+        "update_timestamp": activity.timestamp,
+        "status": activity.status,
+        "skip_reason": activity.skip_reason,
+        "missing_files": activity.missing_files,
+    }

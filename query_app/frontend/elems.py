@@ -188,13 +188,16 @@ class AssetToolbar(UIElem):
         self,
         *,
         on_asset_change: Callable[..., object],
+        on_window_change: Callable[..., object],
         on_refresh: Callable[..., object],
         on_filter_change: Callable[..., object],
     ) -> None:
         self.on_asset_change = on_asset_change
+        self.on_window_change = on_window_change
         self.on_refresh = on_refresh
         self.on_filter_change = on_filter_change
         self.asset_select: Select
+        self.window_select: Select
         self.search: Input
         self.refresh_button: Button
 
@@ -208,6 +211,21 @@ class AssetToolbar(UIElem):
                 )
                 .props("outlined use-input input-debounce=0")
                 .classes("grow min-w-72")
+            )
+            self.window_select = (
+                ui.select(
+                    options={
+                        24: "Past 24 hours",
+                        72: "Past 3 days",
+                        168: "Past 7 days",
+                        720: "Past 30 days",
+                    },
+                    value=72,
+                    label="Activity window",
+                    on_change=self.on_window_change,
+                )
+                .props("outlined")
+                .classes("w-48")
             )
             self.search = (
                 ui.input(
@@ -231,6 +249,7 @@ class AssetToolbar(UIElem):
 
     def set_loading(self, loading: bool) -> None:
         self.asset_select.set_enabled(not loading)
+        self.window_select.set_enabled(not loading)
         self.refresh_button.set_enabled(not loading)
 
 
@@ -238,6 +257,7 @@ class AssetsStatusView(UIElem):
     def __init__(self, data_source: DagsterAssetsDataSource | None = None) -> None:
         self.data_source = data_source or DagsterAssetsDataSource()
         self.assets: list[AssetOption] = []
+        self.window_hours = 72
         self.toolbar: AssetToolbar
         self.summary: StatusSummary
         self.table: AssetsStatusTable
@@ -248,6 +268,7 @@ class AssetsStatusView(UIElem):
             PageHeader().build()
             self.toolbar = AssetToolbar(
                 on_asset_change=self._on_asset_change,
+                on_window_change=self._on_window_change,
                 on_refresh=self._refresh,
                 on_filter_change=self._on_filter_change,
             ).build()
@@ -284,6 +305,15 @@ class AssetsStatusView(UIElem):
         if value is not None:
             await self._load_scope(str(value))
 
+    async def _on_window_change(self, event: object) -> None:
+        value = getattr(event, "value", None)
+        if value is None:
+            return
+        self.window_hours = int(value)
+        scope = self.toolbar.asset_select.value
+        if scope is not None:
+            await self._load_scope(str(scope))
+
     def _on_filter_change(self, event: object) -> None:
         self.table.set_filter(getattr(event, "value", "") or "")
 
@@ -293,22 +323,26 @@ class AssetsStatusView(UIElem):
     async def _load_scope(self, scope: str) -> None:
         if scope == "all":
             label = "all assets"
-            loader = self.data_source.load_all_status_rows
-            argument = tuple(self.assets)
+            asset_paths = None
         else:
             asset = self.assets[int(scope)]
             label = asset.label
-            loader = self.data_source.load_status_rows
-            argument = asset
+            asset_paths = frozenset({asset.path})
 
-        self._set_loading(True, f"Loading partitions for {label}…")
+        self._set_loading(
+            True,
+            f"Loading the past {self.window_hours} hours for {label}…",
+        )
         try:
-            rows = await run.io_bound(loader, argument)
+            rows = await run.io_bound(
+                self.data_source.load_recent_status_rows,
+                hours=self.window_hours,
+                asset_paths=asset_paths,
+            )
             self.table.set_rows(rows)
             self.summary.update(rows)
             self.loading_label.set_text(
-                f"{len(rows):,} partitions across "
-                f"{len(self.assets) if scope == 'all' else 1:,} assets"
+                f"{len(rows):,} active partitions in the past {self.window_hours} hours"
             )
         except Exception as exc:
             self._show_error(f"Could not load {label}", exc)
