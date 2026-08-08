@@ -52,7 +52,7 @@ class StatusFilterCard(UIElem):
     def __init__(self, status: str, on_toggle: Callable[[str], None]) -> None:
         self.status = status
         self.on_toggle = on_toggle
-        self.active = True
+        self.active = status != "never-run"
         self.count_label: Label
 
     def render(self) -> None:
@@ -136,7 +136,7 @@ class AssetsStatusTable(UIElem):
     def __init__(self) -> None:
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
-        self.visible_statuses = set(StatusSummary.STATUSES)
+        self.visible_statuses = set(StatusSummary.STATUSES) - {"never-run"}
 
     def render(self) -> None:
         self.table = ui.table(
