@@ -8,7 +8,6 @@ from typing import Self
 from nicegui import run, ui
 from nicegui.events import GenericEventArguments
 from nicegui.elements.button import Button
-from nicegui.elements.input import Input
 from nicegui.elements.label import Label
 from nicegui.elements.select import Select
 from nicegui.elements.table import Table
@@ -402,9 +401,6 @@ class AssetsStatusTable(UIElem):
         ]
         self.table.update()
 
-    def set_filter(self, value: str) -> None:
-        self.table.filter = value
-
     def _matches_stale_filter(self, row: AssetStatusRow) -> bool:
         if self.window_start is None or self.window_end is None:
             return True
@@ -485,34 +481,19 @@ class AssetToolbar(UIElem):
     def __init__(
         self,
         *,
-        on_asset_change: Callable[..., object],
         on_window_change: Callable[..., object],
         on_stale_filter_change: Callable[..., object],
         on_refresh: Callable[..., object],
-        on_filter_change: Callable[..., object],
     ) -> None:
-        self.on_asset_change = on_asset_change
         self.on_window_change = on_window_change
         self.on_stale_filter_change = on_stale_filter_change
         self.on_refresh = on_refresh
-        self.on_filter_change = on_filter_change
-        self.asset_select: Select
         self.window_select: Select
         self.stale_filter_select: Select
-        self.search: Input
         self.refresh_button: Button
 
     def render(self) -> None:
         with ui.row().classes("w-full items-end gap-3"):
-            self.asset_select = (
-                ui.select(
-                    options={},
-                    label="Asset scope",
-                    on_change=self.on_asset_change,
-                )
-                .props("outlined use-input input-debounce=0")
-                .classes("grow min-w-72")
-            )
             self.window_select = (
                 ui.select(
                     options={
@@ -542,28 +523,11 @@ class AssetToolbar(UIElem):
                 .props("outlined")
                 .classes("w-56")
             )
-            self.search = (
-                ui.input(
-                    label="Filter rows",
-                    placeholder="Partition, status, or reason",
-                    on_change=self.on_filter_change,
-                )
-                .props("outlined clearable debounce=250")
-                .classes("w-80")
-            )
             self.refresh_button = ui.button(
                 "Refresh", icon="refresh", on_click=self.on_refresh
             ).props("unelevated")
 
-    def set_assets(self, assets: list[AssetOption]) -> None:
-        self.asset_select.options = {
-            "all": "All assets",
-            **{str(index): asset.label for index, asset in enumerate(assets)},
-        }
-        self.asset_select.update()
-
     def set_loading(self, loading: bool) -> None:
-        self.asset_select.set_enabled(not loading)
         self.window_select.set_enabled(not loading)
         self.stale_filter_select.set_enabled(not loading)
         self.refresh_button.set_enabled(not loading)
@@ -583,11 +547,9 @@ class AssetsStatusView(UIElem):
         with ui.column().classes("w-full max-w-screen-2xl mx-auto p-6 gap-5"):
             PageHeader().build()
             self.toolbar = AssetToolbar(
-                on_asset_change=self._on_asset_change,
                 on_window_change=self._on_window_change,
                 on_stale_filter_change=self._on_stale_filter_change,
                 on_refresh=self._refresh,
-                on_filter_change=self._on_filter_change,
             ).build()
             self.loading_label = ui.label().classes("text-sm text-slate-500")
             self.summary = StatusSummary(
@@ -600,11 +562,8 @@ class AssetsStatusView(UIElem):
         self._set_loading(True, "Loading assets…")
         try:
             self.assets = await run.io_bound(self.data_source.list_assets)
-            self.toolbar.set_assets(self.assets)
             if self.assets:
-                self.toolbar.asset_select.value = "all"
-                self.toolbar.asset_select.update()
-                await self._load_scope("all")
+                await self._load_all_assets()
             else:
                 self.loading_label.set_text("No asset records found.")
         except Exception as exc:
@@ -612,24 +571,15 @@ class AssetsStatusView(UIElem):
         finally:
             self.toolbar.set_loading(False)
 
-    async def _on_asset_change(self, event: object) -> None:
-        value = getattr(event, "value", None)
-        if value is not None:
-            await self._load_scope(str(value))
-
     async def _refresh(self) -> None:
-        value = self.toolbar.asset_select.value
-        if value is not None:
-            await self._load_scope(str(value))
+        await self._load_all_assets()
 
     async def _on_window_change(self, event: object) -> None:
         value = getattr(event, "value", None)
         if value is None:
             return
         self.window_hours = int(value)
-        scope = self.toolbar.asset_select.value
-        if scope is not None:
-            await self._load_scope(str(scope))
+        await self._load_all_assets()
 
     def _on_stale_filter_change(self, event: object) -> None:
         value = getattr(event, "value", None)
@@ -638,33 +588,22 @@ class AssetsStatusView(UIElem):
         self.table.set_stale_partition_filter(StalePartitionFiltering(str(value)))
         self.summary.update(self.table.rows_in_stale_scope())
 
-    def _on_filter_change(self, event: object) -> None:
-        self.table.set_filter(getattr(event, "value", "") or "")
-
     def _on_status_filter_change(self, statuses: set[str]) -> None:
         self.table.set_visible_statuses(statuses)
 
-    async def _load_scope(self, scope: str) -> None:
-        if scope == "all":
-            label = "all assets"
-            assets = tuple(self.assets)
-        else:
-            asset = self.assets[int(scope)]
-            label = asset.label
-            assets = (asset,)
-
+    async def _load_all_assets(self) -> None:
         window_end = datetime.now(UTC)
         window_start = window_end - timedelta(hours=self.window_hours)
         self.table.set_activity_window(window_start, window_end)
         self._set_loading(
             True,
-            f"Loading the past {self.window_hours} hours for {label}…",
+            f"Loading the past {self.window_hours} hours for all assets…",
         )
         try:
             rows = await run.io_bound(
                 self.data_source.load_recent_status_rows,
                 hours=self.window_hours,
-                assets=assets,
+                assets=tuple(self.assets),
             )
             self.table.set_rows(rows)
             self.summary.update(self.table.rows_in_stale_scope())
@@ -672,7 +611,7 @@ class AssetsStatusView(UIElem):
                 f"{len(rows):,} active partitions in the past {self.window_hours} hours"
             )
         except Exception as exc:
-            self._show_error(f"Could not load {label}", exc)
+            self._show_error("Could not load assets", exc)
         finally:
             self.toolbar.set_loading(False)
 
