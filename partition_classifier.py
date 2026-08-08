@@ -35,7 +35,7 @@ class PartitionCategory(StrEnum):
     MATERIALIZING = "materializing"
     FAILED = "failed"
     SKIPPED = "skipped"
-    NEVER_RUN = "never-run"
+    NOT_RUN = "not-run"
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +53,7 @@ class PartitionCategories:
     materializing: tuple[str, ...]
     failed: tuple[str, ...]
     skipped: tuple[str, ...]
-    never_run: tuple[str, ...]
+    not_run: tuple[str, ...]
     skipped_details: tuple[SkippedPartition, ...]
 
     def for_category(self, category: PartitionCategory) -> tuple[str, ...]:
@@ -63,7 +63,7 @@ class PartitionCategories:
             PartitionCategory.MATERIALIZING: self.materializing,
             PartitionCategory.FAILED: self.failed,
             PartitionCategory.SKIPPED: self.skipped,
-            PartitionCategory.NEVER_RUN: self.never_run,
+            PartitionCategory.NOT_RUN: self.not_run,
         }[category]
 
 
@@ -116,7 +116,7 @@ def classify_asset_partitions(
         partition_batch_size=history_partition_batch_size,
     )
     skipped = {partition for partition, marker in markers.items() if marker.skipped}
-    never_run = missing - skipped
+    not_run = missing - skipped
 
     def ordered(keys: set[str]) -> tuple[str, ...]:
         return tuple(partition for partition in partition_order if partition in keys)
@@ -137,7 +137,7 @@ def classify_asset_partitions(
         materializing=ordered(native[PartitionCategory.MATERIALIZING]),
         failed=ordered(native[PartitionCategory.FAILED]),
         skipped=ordered(skipped),
-        never_run=ordered(never_run),
+        not_run=ordered(not_run),
         skipped_details=skipped_details,
     )
 

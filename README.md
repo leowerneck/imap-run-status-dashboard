@@ -58,7 +58,7 @@ code never parses response dictionaries.
 ## Classify asset partitions
 
 `partition_classifier.py` divides every partition into exactly one of
-`materialized`, `materializing`, `failed`, `skipped`, or `never-run`:
+`materialized`, `materializing`, `failed`, `skipped`, or `not-run`:
 
 ```python
 from dagster_graphql_client import DagsterGraphQLClient
@@ -69,7 +69,7 @@ with DagsterGraphQLClient(url=graphql_url(), headers=client_headers()) as client
     categories = classify_asset_partitions(client, ["my_asset"])
 
 print(categories.skipped)
-print(categories.never_run)
+print(categories.not_run)
 for detail in categories.skipped_details:
     print(detail.partition, detail.reason, detail.metadata)
 ```

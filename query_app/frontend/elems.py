@@ -31,7 +31,7 @@ class PageHeader(UIElem):
                 "text-3xl font-semibold text-slate-900"
             )
             ui.label(
-                "Inspect materialized, active, failed, skipped, and never-run partitions."
+                "Inspect materialized, active, failed, skipped, and not-run partitions."
             ).classes("text-sm text-slate-500")
 
 
@@ -41,7 +41,7 @@ class StatusFilterCard(UIElem):
         "materializing": "border-blue-400 bg-blue-50 text-blue-900",
         "failed": "border-red-400 bg-red-50 text-red-900",
         "skipped": "border-amber-400 bg-amber-50 text-amber-900",
-        "never-run": "border-slate-400 bg-slate-100 text-slate-900",
+        "not-run": "border-slate-400 bg-slate-100 text-slate-900",
     }
     BASE_CLASSES = (
         "min-w-36 px-4 py-3 shadow-none border-2 cursor-pointer "
@@ -52,7 +52,7 @@ class StatusFilterCard(UIElem):
     def __init__(self, status: str, on_toggle: Callable[[str], None]) -> None:
         self.status = status
         self.on_toggle = on_toggle
-        self.active = status != "never-run"
+        self.active = status != "not-run"
         self.count_label: Label
 
     def render(self) -> None:
@@ -80,7 +80,7 @@ class StatusFilterCard(UIElem):
 
 
 class StatusSummary(UIElem):
-    STATUSES = ("materialized", "materializing", "failed", "skipped", "never-run")
+    STATUSES = ("materialized", "materializing", "failed", "skipped", "not-run")
 
     def __init__(self, on_change: Callable[[set[str]], None]) -> None:
         self.on_change = on_change
@@ -136,7 +136,7 @@ class AssetsStatusTable(UIElem):
     def __init__(self) -> None:
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
-        self.visible_statuses = set(StatusSummary.STATUSES) - {"never-run"}
+        self.visible_statuses = set(StatusSummary.STATUSES) - {"not-run"}
 
     def render(self) -> None:
         self.table = ui.table(
@@ -156,7 +156,7 @@ class AssetsStatusTable(UIElem):
                   'materializing': 'info',
                   'failed': 'negative',
                   'skipped': 'warning',
-                  'never-run': 'grey-7',
+                  'not-run': 'grey-7',
                 })[props.value]"
                 :label="props.value"
                 outline

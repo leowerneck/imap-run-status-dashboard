@@ -15,7 +15,7 @@ def main():
 
     print("\n\nskipped:")
     print(categories.skipped)
-    # print(categories.never_run)
+    # print(categories.not_run)
     print("\n\nskipped details")
     for detail in categories.skipped_details:
         print(detail.partition, detail.reason, detail.metadata)
