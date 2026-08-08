@@ -249,14 +249,15 @@ class DagsterGraphQLClient(BaseClient):
     def recent_asset_activity(
         self,
         since: float,
+        until: float,
         limit: int,
         event_limit: int,
         cursor: Union[Optional[str], UnsetType] = UNSET,
         **kwargs: Any,
     ) -> RecentAssetActivity:
         query = gql("""
-            query RecentAssetActivity($since: Float!, $cursor: String, $limit: Int!, $eventLimit: Int!) {
-              runsOrError(filter: {updatedAfter: $since}, cursor: $cursor, limit: $limit) {
+            query RecentAssetActivity($since: Float!, $until: Float!, $cursor: String, $limit: Int!, $eventLimit: Int!) {
+              runsOrError(filter: {updatedAfter: $since, updatedBefore: $until}, cursor: $cursor, limit: $limit) {
                 __typename
                 ... on Runs {
                   results {
@@ -334,6 +335,7 @@ class DagsterGraphQLClient(BaseClient):
             """)
         variables: dict[str, object] = {
             "since": since,
+            "until": until,
             "cursor": cursor,
             "limit": limit,
             "eventLimit": event_limit,

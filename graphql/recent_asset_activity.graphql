@@ -1,11 +1,12 @@
 query RecentAssetActivity(
   $since: Float!
+  $until: Float!
   $cursor: String
   $limit: Int!
   $eventLimit: Int!
 ) {
   runsOrError(
-    filter: {updatedAfter: $since}
+    filter: {updatedAfter: $since, updatedBefore: $until}
     cursor: $cursor
     limit: $limit
   ) {
