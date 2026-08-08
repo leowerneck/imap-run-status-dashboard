@@ -1,6 +1,10 @@
 from unittest import TestCase
 
-from query_app.frontend.filtering import matches_search_expression
+from query_app.frontend.filtering import (
+    is_valid_regex,
+    matches_regex,
+    matches_search_expression,
+)
 
 
 class SearchExpressionTests(TestCase):
@@ -45,3 +49,13 @@ class SearchExpressionTests(TestCase):
         self.assertFalse(matches_search_expression("anything", "^$"))
         self.assertFalse(matches_search_expression("", "-^$"))
         self.assertTrue(matches_search_expression("anything", "-^$"))
+
+    def test_regex_has_standard_python_semantics(self) -> None:
+        self.assertTrue(matches_regex("alpha_123", r"^alpha_\d+$"))
+        self.assertFalse(matches_regex("Alpha_123", r"^alpha_\d+$"))
+        self.assertTrue(matches_regex("prefix alpha_123 suffix", r"alpha_\d+"))
+
+    def test_invalid_regex(self) -> None:
+        self.assertFalse(is_valid_regex("["))
+        self.assertFalse(matches_regex("anything", "["))
+        self.assertTrue(is_valid_regex(r"^asset_[0-9]+$"))

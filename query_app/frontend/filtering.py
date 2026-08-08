@@ -56,6 +56,28 @@ def matches_search_expression(value: str, expression: str) -> bool:
     return all(term.matches(value) for term in parse_search_expression(expression))
 
 
+def is_valid_regex(expression: str) -> bool:
+    """Return whether an expression is a valid Python regular expression."""
+    try:
+        _compile_regex(expression)
+    except re.error:
+        return False
+    return True
+
+
+def matches_regex(value: str, expression: str) -> bool:
+    """Apply an unmodified, case-sensitive Python regular expression."""
+    try:
+        return _compile_regex(expression).search(value) is not None
+    except re.error:
+        return False
+
+
+@lru_cache(maxsize=256)
+def _compile_regex(expression: str) -> re.Pattern[str]:
+    return re.compile(expression)
+
+
 def _wildcard_regex(pattern: str) -> str:
     """Translate * and ** to unrestricted and non-underscore regex wildcards."""
     parts: list[str] = []

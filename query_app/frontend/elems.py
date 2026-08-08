@@ -13,7 +13,7 @@ from nicegui.elements.select import Select
 from nicegui.elements.table import Table
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
-from .filtering import matches_search_expression
+from .filtering import is_valid_regex, matches_regex, matches_search_expression
 
 
 class UIElem(ABC):
@@ -146,6 +146,7 @@ class ColumnMenu(UIElem):
             self.mode_select = ui.select(
                 options={
                     "pattern": "Pattern",
+                    "regex": "Regular expression",
                     "one_of": "One of",
                     "empty": "Is empty",
                     "not_empty": "Is not empty",
@@ -197,6 +198,7 @@ class ColumnMenu(UIElem):
         mode, value = current_filter or ("pattern", "")
         self.mode_select.options = {
             "pattern": "Pattern",
+            "regex": "Regular expression",
             **({"one_of": "One of"} if column == "status" else {}),
             "empty": "Is empty",
             "not_empty": "Is not empty",
@@ -217,7 +219,8 @@ class ColumnMenu(UIElem):
         self._update_filter_control_visibility()
 
     def _update_filter_control_visibility(self) -> None:
-        self.text_input.set_visibility(self.mode_select.value == "pattern")
+        text_mode = self.mode_select.value in {"pattern", "regex"}
+        self.text_input.set_visibility(text_mode)
         self.pattern_help.set_visibility(self.mode_select.value == "pattern")
         self.status_select.set_visibility(self.mode_select.value == "one_of")
 
@@ -243,7 +246,10 @@ class ColumnMenu(UIElem):
             value = "(not empty)"
         else:
             value = str(self.text_input.value or "")
-        if mode not in {"pattern", "one_of"} or value:
+        if mode == "regex" and not is_valid_regex(str(value)):
+            ui.notify("Invalid regular expression", type="negative")
+            return
+        if mode not in {"pattern", "regex", "one_of"} or value:
             self.on_filter(self.column, mode, value)
         else:
             self.on_clear_filter(self.column)
@@ -386,6 +392,9 @@ class AssetsStatusTable(UIElem):
             actual = str(row[column])
             if mode == "pattern" and isinstance(expected, str):
                 if not matches_search_expression(actual, expected):
+                    return False
+            if mode == "regex" and isinstance(expected, str):
+                if not matches_regex(actual, expected):
                     return False
             if mode == "one_of" and actual not in expected:
                 return False
