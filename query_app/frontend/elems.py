@@ -142,8 +142,8 @@ class AssetsStatusTable(UIElem):
         self.table = ui.table(
             columns=self.COLUMNS,
             rows=[],
-            row_key="partition",
-            pagination={"rowsPerPage": 25, "sortBy": "partition"},
+            row_key="row_id",
+            pagination={"rowsPerPage": 25, "sortBy": "asset"},
         ).classes("w-full shadow-none border rounded-lg")
         self.table.props("flat bordered separator=horizontal wrap-cells")
         self.table.add_slot(
@@ -203,7 +203,7 @@ class AssetToolbar(UIElem):
             self.asset_select = (
                 ui.select(
                     options={},
-                    label="Asset",
+                    label="Asset scope",
                     on_change=self.on_asset_change,
                 )
                 .props("outlined use-input input-debounce=0")
@@ -224,7 +224,8 @@ class AssetToolbar(UIElem):
 
     def set_assets(self, assets: list[AssetOption]) -> None:
         self.asset_select.options = {
-            str(index): asset.label for index, asset in enumerate(assets)
+            "all": "All assets",
+            **{str(index): asset.label for index, asset in enumerate(assets)},
         }
         self.asset_select.update()
 
@@ -263,9 +264,9 @@ class AssetsStatusView(UIElem):
             self.assets = await run.io_bound(self.data_source.list_assets)
             self.toolbar.set_assets(self.assets)
             if self.assets:
-                self.toolbar.asset_select.value = "0"
+                self.toolbar.asset_select.value = "all"
                 self.toolbar.asset_select.update()
-                await self._load_asset(0)
+                await self._load_scope("all")
             else:
                 self.loading_label.set_text("No asset records found.")
         except Exception as exc:
@@ -276,12 +277,12 @@ class AssetsStatusView(UIElem):
     async def _on_asset_change(self, event: object) -> None:
         value = getattr(event, "value", None)
         if value is not None:
-            await self._load_asset(int(value))
+            await self._load_scope(str(value))
 
     async def _refresh(self) -> None:
         value = self.toolbar.asset_select.value
         if value is not None:
-            await self._load_asset(int(value))
+            await self._load_scope(str(value))
 
     def _on_filter_change(self, event: object) -> None:
         self.table.set_filter(getattr(event, "value", "") or "")
@@ -289,16 +290,28 @@ class AssetsStatusView(UIElem):
     def _on_status_filter_change(self, statuses: set[str]) -> None:
         self.table.set_visible_statuses(statuses)
 
-    async def _load_asset(self, asset_index: int) -> None:
-        asset = self.assets[asset_index]
-        self._set_loading(True, f"Loading partitions for {asset.label}…")
+    async def _load_scope(self, scope: str) -> None:
+        if scope == "all":
+            label = "all assets"
+            loader = self.data_source.load_all_status_rows
+            argument = tuple(self.assets)
+        else:
+            asset = self.assets[int(scope)]
+            label = asset.label
+            loader = self.data_source.load_status_rows
+            argument = asset
+
+        self._set_loading(True, f"Loading partitions for {label}…")
         try:
-            rows = await run.io_bound(self.data_source.load_status_rows, asset.path)
+            rows = await run.io_bound(loader, argument)
             self.table.set_rows(rows)
             self.summary.update(rows)
-            self.loading_label.set_text(f"{len(rows):,} partitions")
+            self.loading_label.set_text(
+                f"{len(rows):,} partitions across "
+                f"{len(self.assets) if scope == 'all' else 1:,} assets"
+            )
         except Exception as exc:
-            self._show_error(f"Could not load {asset.label}", exc)
+            self._show_error(f"Could not load {label}", exc)
         finally:
             self.toolbar.set_loading(False)
 
