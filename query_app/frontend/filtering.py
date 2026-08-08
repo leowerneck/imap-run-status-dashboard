@@ -1,8 +1,8 @@
 """Search-expression matching for table column filters."""
 
 from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from functools import lru_cache
+import re
 
 
 @dataclass(frozen=True, slots=True)
@@ -13,12 +13,12 @@ class SearchTerm:
     anchor_end: bool
 
     def matches(self, value: str) -> bool:
-        glob = self.pattern
+        regex = _wildcard_regex(self.pattern)
         if not self.anchor_start:
-            glob = f"*{glob}"
+            regex = f".*{regex}"
         if not self.anchor_end:
-            glob = f"{glob}*"
-        matched = fnmatchcase(value.casefold(), glob.casefold())
+            regex = f"{regex}.*"
+        matched = re.fullmatch(regex, value, flags=re.IGNORECASE) is not None
         return not matched if self.exclude else matched
 
 
@@ -54,3 +54,20 @@ def parse_search_expression(expression: str) -> tuple[SearchTerm, ...]:
 def matches_search_expression(value: str, expression: str) -> bool:
     """Return whether a value satisfies every term in a search expression."""
     return all(term.matches(value) for term in parse_search_expression(expression))
+
+
+def _wildcard_regex(pattern: str) -> str:
+    """Translate * and ** to unrestricted and non-underscore regex wildcards."""
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**", index):
+            parts.append("[^_]*")
+            index += 2
+        elif pattern[index] == "*":
+            parts.append(".*")
+            index += 1
+        else:
+            parts.append(re.escape(pattern[index]))
+            index += 1
+    return "".join(parts)

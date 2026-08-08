@@ -8,6 +8,16 @@ class SearchExpressionTests(TestCase):
         self.assertTrue(matches_search_expression("alpha_middle_omega", "alpha*omega"))
         self.assertFalse(matches_search_expression("alpha_middle_beta", "alpha*omega"))
 
+    def test_double_wildcard_does_not_cross_underscore(self) -> None:
+        self.assertTrue(matches_search_expression("alphaMiddleomega", "alpha**omega"))
+        self.assertTrue(matches_search_expression("alphaomega", "alpha**omega"))
+        self.assertFalse(
+            matches_search_expression("alpha_middle_omega", "alpha**omega")
+        )
+        self.assertTrue(
+            matches_search_expression("alpha_middle_omega", "^alpha_**_omega$")
+        )
+
     def test_start_and_end_anchors(self) -> None:
         self.assertTrue(matches_search_expression("alpha_beta", "^alpha"))
         self.assertFalse(matches_search_expression("xalpha_beta", "^alpha"))

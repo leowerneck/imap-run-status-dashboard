@@ -163,7 +163,8 @@ class ColumnMenu(UIElem):
                 .classes("w-full")
             )
             self.pattern_help = ui.label(
-                "Use * as a wildcard, ^/$ to anchor, - to exclude, and spaces for AND."
+                "Use * for anything, ** for anything except _, ^/$ to anchor, "
+                "- to exclude, and spaces for AND."
             ).classes("text-xs text-slate-500")
             self.status_select = (
                 ui.select(
