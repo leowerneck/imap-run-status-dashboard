@@ -5,5 +5,22 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "requests>=2.34.2",
+    "httpx>=0.28.1",
+    "pydantic>=2.13.4",
 ]
+
+[dependency-groups]
+dev = [
+    "ariadne-codegen>=0.18.0",
+]
+
+[tool.ariadne-codegen]
+remote_schema_url = "${DAGSTER_BASE_URL}/graphql"
+queries_path = "graphql"
+target_package_name = "dagster_graphql_client"
+target_package_path = "."
+client_name = "DagsterGraphQLClient"
+async_client = false
+include_all_inputs = false
+include_all_enums = false
+include_comments = "none"  # prevent dagster url from being put in source file comments
