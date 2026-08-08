@@ -105,6 +105,139 @@ class StatusSummary(UIElem):
         self.on_change({status for status, card in self.cards.items() if card.active})
 
 
+FilterValue = str | tuple[str, ...]
+
+
+class ColumnMenu(UIElem):
+    """Reusable NiceGUI controls for sorting and filtering one table column."""
+
+    def __init__(
+        self,
+        *,
+        on_sort: Callable[[str, bool], None],
+        on_clear_sort: Callable[[], None],
+        on_filter: Callable[[str, str, FilterValue], None],
+        on_clear_filter: Callable[[str], None],
+    ) -> None:
+        self.on_sort = on_sort
+        self.on_clear_sort = on_clear_sort
+        self.on_filter = on_filter
+        self.on_clear_filter = on_clear_filter
+        self.column = ""
+
+    def render(self) -> None:
+        with ui.dialog() as self.dialog, ui.card().classes("w-96 max-w-full"):
+            self.title = ui.label().classes("text-lg font-semibold")
+            with ui.row().classes("w-full gap-2"):
+                ui.button(
+                    "Ascending", icon="arrow_upward", on_click=self._sort_ascending
+                ).props("flat no-caps")
+                ui.button(
+                    "Descending",
+                    icon="arrow_downward",
+                    on_click=self._sort_descending,
+                ).props("flat no-caps")
+                ui.button("Clear sort", on_click=self._clear_sort).props(
+                    "flat no-caps color=grey"
+                )
+
+            ui.separator()
+            self.mode_select = ui.select(
+                options={
+                    "contains": "Contains",
+                    "empty": "Is empty",
+                    "not_empty": "Is not empty",
+                },
+                value="contains",
+                label="Filter mode",
+                on_change=self._mode_changed,
+            ).classes("w-full")
+            self.text_input = (
+                ui.input(label="Filter value")
+                .props("outlined clearable")
+                .classes("w-full")
+            )
+            self.status_select = (
+                ui.select(
+                    options=list(StatusSummary.STATUSES),
+                    label="Statuses",
+                    multiple=True,
+                )
+                .props("outlined use-chips")
+                .classes("w-full")
+            )
+
+            with ui.row().classes("w-full justify-end gap-2"):
+                ui.button("Clear filter", on_click=self._clear_filter).props(
+                    "flat no-caps color=grey"
+                )
+                ui.button("Cancel", on_click=self.dialog.close).props("flat no-caps")
+                ui.button("Apply", on_click=self._apply_filter).props(
+                    "unelevated no-caps"
+                )
+
+    def open(
+        self,
+        *,
+        column: str,
+        label: str,
+        current_filter: tuple[str, FilterValue] | None,
+    ) -> None:
+        self.column = column
+        self.title.set_text(label)
+        mode, value = current_filter or ("contains", "")
+        self.mode_select.set_value(mode)
+        if column == "status":
+            selected = (
+                list(value) if isinstance(value, tuple) else ([value] if value else [])
+            )
+            self.status_select.set_value(selected)
+        else:
+            self.text_input.set_value(value if isinstance(value, str) else "")
+        self._update_filter_control_visibility()
+        self.dialog.open()
+
+    def _mode_changed(self) -> None:
+        self._update_filter_control_visibility()
+
+    def _update_filter_control_visibility(self) -> None:
+        contains = self.mode_select.value == "contains"
+        self.text_input.set_visibility(contains and self.column != "status")
+        self.status_select.set_visibility(contains and self.column == "status")
+
+    def _sort_ascending(self) -> None:
+        self.on_sort(self.column, False)
+        self.dialog.close()
+
+    def _sort_descending(self) -> None:
+        self.on_sort(self.column, True)
+        self.dialog.close()
+
+    def _clear_sort(self) -> None:
+        self.on_clear_sort()
+        self.dialog.close()
+
+    def _apply_filter(self) -> None:
+        mode = str(self.mode_select.value)
+        if mode == "contains" and self.column == "status":
+            value: FilterValue = tuple(self.status_select.value or [])
+        elif mode == "empty":
+            value = "(empty)"
+        elif mode == "not_empty":
+            value = "(not empty)"
+        else:
+            value = str(self.text_input.value or "")
+        if mode != "contains" or value:
+            self.on_filter(self.column, mode, value)
+        else:
+            self.on_clear_filter(self.column)
+        self.dialog.close()
+
+    def _clear_filter(self) -> None:
+        self.on_clear_filter(self.column)
+        self.dialog.close()
+
+
 class AssetsStatusTable(UIElem):
     COLUMNS = [
         {"name": "asset", "label": "Asset", "field": "asset", "sortable": True},
@@ -138,7 +271,7 @@ class AssetsStatusTable(UIElem):
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
         self.visible_statuses = set(StatusSummary.STATUSES) - {"not-run"}
-        self.column_filters: dict[str, tuple[str, str]] = {}
+        self.column_filters: dict[str, tuple[str, FilterValue]] = {}
         self.sort_column = "asset"
         self.sort_descending = False
         self.columns = [
@@ -162,7 +295,11 @@ class AssetsStatusTable(UIElem):
         self.table.add_slot(
             "header-cell",
             """
-            <q-th :props="props" class="cursor-pointer">
+            <q-th
+              :props="props"
+              class="cursor-pointer"
+              @click="$parent.$emit('header-click', {column: props.col.name})"
+            >
               <div class="row items-center no-wrap q-gutter-xs">
                 <span>{{ props.col.label }}</span>
                 <q-icon
@@ -179,75 +316,10 @@ class AssetsStatusTable(UIElem):
                 />
                 <q-icon name="expand_more" size="xs" />
               </div>
-              <q-menu>
-                <q-list dense style="min-width: 240px">
-                  <q-item
-                    clickable v-close-popup
-                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'sort_asc'})"
-                  >
-                    <q-item-section avatar><q-icon name="arrow_upward" /></q-item-section>
-                    <q-item-section>Sort ascending</q-item-section>
-                  </q-item>
-                  <q-item
-                    clickable v-close-popup
-                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'sort_desc'})"
-                  >
-                    <q-item-section avatar><q-icon name="arrow_downward" /></q-item-section>
-                    <q-item-section>Sort descending</q-item-section>
-                  </q-item>
-                  <q-item
-                    clickable v-close-popup
-                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'clear_sort'})"
-                  >
-                    <q-item-section avatar><q-icon name="sort_by_alpha" /></q-item-section>
-                    <q-item-section>Clear sorting</q-item-section>
-                  </q-item>
-                  <q-separator />
-                  <div class="q-pa-sm" @click.stop>
-                    <q-input
-                      dense outlined clearable debounce="250"
-                      label="Contains"
-                      :model-value="props.col.filter_value"
-                      @update:model-value="$parent.$emit('column-filter', {column: props.col.name, value: $event})"
-                    />
-                  </div>
-                  <template v-if="props.col.name === 'status'">
-                    <q-item-label header>Choose status</q-item-label>
-                    <q-item
-                      v-for="status in ['materialized', 'materializing', 'failed', 'skipped', 'not-run']"
-                      :key="status" clickable v-close-popup
-                      @click="$parent.$emit('column-filter', {column: props.col.name, value: status})"
-                    >
-                      <q-item-section>{{ status }}</q-item-section>
-                    </q-item>
-                  </template>
-                  <q-separator />
-                  <q-item
-                    clickable v-close-popup
-                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'filter_empty'})"
-                  >
-                    <q-item-section>Show empty values</q-item-section>
-                  </q-item>
-                  <q-item
-                    clickable v-close-popup
-                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'filter_not_empty'})"
-                  >
-                    <q-item-section>Show non-empty values</q-item-section>
-                  </q-item>
-                  <q-item
-                    clickable v-close-popup
-                    @click="$parent.$emit('column-action', {column: props.col.name, action: 'clear_filter'})"
-                  >
-                    <q-item-section avatar><q-icon name="filter_alt_off" /></q-item-section>
-                    <q-item-section>Clear filter</q-item-section>
-                  </q-item>
-                </q-list>
-              </q-menu>
             </q-th>
             """,
         )
-        self.table.on("column-action", self._on_column_action)
-        self.table.on("column-filter", self._on_column_filter)
+        self.table.on("header-click", self._on_header_click)
         self.table.add_slot(
             "body-cell-status",
             """
@@ -266,6 +338,12 @@ class AssetsStatusTable(UIElem):
             </q-td>
             """,
         )
+        self.column_menu = ColumnMenu(
+            on_sort=self._set_sort,
+            on_clear_sort=lambda: self._set_sort("", descending=False),
+            on_filter=self._set_column_filter,
+            on_clear_filter=self._clear_column_filter,
+        ).build()
 
     def set_rows(self, rows: list[AssetStatusRow]) -> None:
         self.all_rows = rows
@@ -290,49 +368,38 @@ class AssetsStatusTable(UIElem):
     def _matches_column_filters(self, row: AssetStatusRow) -> bool:
         for column, (mode, expected) in self.column_filters.items():
             actual = str(row[column])
-            if mode == "contains" and expected.casefold() not in actual.casefold():
-                return False
+            if mode == "contains":
+                if isinstance(expected, tuple):
+                    if actual not in expected:
+                        return False
+                elif expected.casefold() not in actual.casefold():
+                    return False
             if mode == "empty" and actual:
                 return False
             if mode == "not_empty" and not actual:
                 return False
         return True
 
-    def _on_column_filter(self, event: GenericEventArguments) -> None:
-        args = event.args
-        column = str(args["column"])
-        value = str(args.get("value") or "")
-        if value:
-            self.column_filters[column] = ("contains", value)
-        else:
-            self.column_filters.pop(column, None)
+    def _on_header_click(self, event: GenericEventArguments) -> None:
+        column = str(event.args["column"])
+        definition = next(item for item in self.columns if item["name"] == column)
+        self.column_menu.open(
+            column=column,
+            label=str(definition["label"]),
+            current_filter=self.column_filters.get(column),
+        )
+
+    def _set_column_filter(self, column: str, mode: str, value: FilterValue) -> None:
+        self.column_filters[column] = (mode, value)
         self._refresh_column_metadata()
         self._apply_filters()
 
-    def _on_column_action(self, event: GenericEventArguments) -> None:
-        args = event.args
-        column = str(args["column"])
-        action = str(args["action"])
-        if action == "sort_asc":
-            self._set_sort(column, descending=False)
-        elif action == "sort_desc":
-            self._set_sort(column, descending=True)
-        elif action == "clear_sort":
-            self._set_sort("", descending=False)
-        elif action == "filter_empty":
-            self.column_filters[column] = ("empty", "(empty)")
-            self._refresh_column_metadata()
-            self._apply_filters()
-        elif action == "filter_not_empty":
-            self.column_filters[column] = ("not_empty", "(not empty)")
-            self._refresh_column_metadata()
-            self._apply_filters()
-        elif action == "clear_filter":
-            self.column_filters.pop(column, None)
-            self._refresh_column_metadata()
-            self._apply_filters()
+    def _clear_column_filter(self, column: str) -> None:
+        self.column_filters.pop(column, None)
+        self._refresh_column_metadata()
+        self._apply_filters()
 
-    def _set_sort(self, column: str, *, descending: bool) -> None:
+    def _set_sort(self, column: str, descending: bool) -> None:
         self.sort_column = column
         self.sort_descending = descending
         pagination = dict(self.table.pagination)
@@ -345,7 +412,14 @@ class AssetsStatusTable(UIElem):
     def _refresh_column_metadata(self) -> None:
         for column in self.columns:
             name = str(column["name"])
-            column["filter_value"] = self.column_filters.get(name, ("", ""))[1]
+            current_filter = self.column_filters.get(name)
+            if current_filter is None:
+                filter_value = ""
+            elif isinstance(current_filter[1], tuple):
+                filter_value = ", ".join(current_filter[1])
+            else:
+                filter_value = current_filter[1]
+            column["filter_value"] = filter_value
             column["sort_direction"] = (
                 ("desc" if self.sort_descending else "asc")
                 if name == self.sort_column
