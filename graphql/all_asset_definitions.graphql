@@ -4,8 +4,5 @@ query AllAssetDefinitions {
       path
     }
     isPartitioned
-    assetMaterializations(limit: 1) {
-      timestamp
-    }
   }
 }

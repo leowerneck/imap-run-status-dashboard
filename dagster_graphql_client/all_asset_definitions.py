@@ -10,17 +10,10 @@ class AllAssetDefinitions(BaseModel):
 class AllAssetDefinitionsAssetNodes(BaseModel):
     asset_key: "AllAssetDefinitionsAssetNodesAssetKey" = Field(alias="assetKey")
     is_partitioned: bool = Field(alias="isPartitioned")
-    asset_materializations: list[
-        "AllAssetDefinitionsAssetNodesAssetMaterializations"
-    ] = Field(alias="assetMaterializations")
 
 
 class AllAssetDefinitionsAssetNodesAssetKey(BaseModel):
     path: list[str]
-
-
-class AllAssetDefinitionsAssetNodesAssetMaterializations(BaseModel):
-    timestamp: str
 
 
 AllAssetDefinitions.model_rebuild()

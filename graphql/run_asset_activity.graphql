@@ -1,0 +1,64 @@
+query RunAssetActivity($runId: ID!, $cursor: String, $limit: Int!) {
+  runOrError(runId: $runId) {
+    __typename
+    ... on Run {
+      eventConnection(afterCursor: $cursor, limit: $limit) {
+        events {
+          __typename
+          ... on MaterializationEvent {
+            timestamp
+            partition
+            assetKey {
+              path
+            }
+          }
+          ... on FailedToMaterializeEvent {
+            timestamp
+            partition
+            assetKey {
+              path
+            }
+            materializationFailureType
+            materializationFailureReason
+            metadataEntries {
+              __typename
+              label
+              ... on TextMetadataEntry {
+                text
+              }
+            }
+          }
+          ... on ObservationEvent {
+            timestamp
+            partition
+            assetKey {
+              path
+            }
+            metadataEntries {
+              __typename
+              label
+              ... on TextMetadataEntry {
+                text
+              }
+            }
+          }
+          ... on AssetMaterializationPlannedEvent {
+            timestamp
+            assetKey {
+              path
+            }
+          }
+        }
+        cursor
+        hasMore
+      }
+    }
+    ... on RunNotFoundError {
+      message
+    }
+    ... on PythonError {
+      message
+      stack
+    }
+  }
+}

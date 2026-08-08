@@ -1,0 +1,85 @@
+query RecentAssetActivity(
+  $since: Float!
+  $cursor: String
+  $limit: Int!
+  $eventLimit: Int!
+) {
+  runsOrError(
+    filter: {updatedAfter: $since}
+    cursor: $cursor
+    limit: $limit
+  ) {
+    __typename
+    ... on Runs {
+      results {
+        runId
+        status
+        updateTime
+        tags {
+          key
+          value
+        }
+        assetSelection {
+          path
+        }
+        eventConnection(limit: $eventLimit) {
+          events {
+            __typename
+            ... on MaterializationEvent {
+              timestamp
+              partition
+              assetKey {
+                path
+              }
+            }
+            ... on FailedToMaterializeEvent {
+              timestamp
+              partition
+              assetKey {
+                path
+              }
+              materializationFailureType
+              materializationFailureReason
+              metadataEntries {
+                __typename
+                label
+                ... on TextMetadataEntry {
+                  text
+                }
+              }
+            }
+            ... on ObservationEvent {
+              timestamp
+              partition
+              assetKey {
+                path
+              }
+              metadataEntries {
+                __typename
+                label
+                ... on TextMetadataEntry {
+                  text
+                }
+              }
+            }
+            ... on AssetMaterializationPlannedEvent {
+              timestamp
+              assetKey {
+                path
+              }
+            }
+          }
+          cursor
+          hasMore
+        }
+      }
+    }
+    ... on InvalidPipelineRunsFilterError {
+      message
+    }
+    ... on PythonError {
+      message
+      stack
+    }
+  }
+}

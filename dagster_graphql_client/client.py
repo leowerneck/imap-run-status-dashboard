@@ -8,7 +8,9 @@ from .asset_status import AssetStatus
 from .base_client import BaseClient
 from .base_model import UNSET, UnsetType
 from .input_types import AssetKeyInput
+from .recent_asset_activity import RecentAssetActivity
 from .recent_failed_runs import RecentFailedRuns
+from .run_asset_activity import RunAssetActivity
 
 
 def gql(q: str) -> str:
@@ -24,9 +26,6 @@ class DagsterGraphQLClient(BaseClient):
                   path
                 }
                 isPartitioned
-                assetMaterializations(limit: 1) {
-                  timestamp
-                }
               }
             }
             """)
@@ -246,6 +245,107 @@ class DagsterGraphQLClient(BaseClient):
         data = self.get_data(response)
         return AssetStatus.model_validate(data)
 
+    def recent_asset_activity(
+        self,
+        since: float,
+        limit: int,
+        event_limit: int,
+        cursor: Union[Optional[str], UnsetType] = UNSET,
+        **kwargs: Any,
+    ) -> RecentAssetActivity:
+        query = gql("""
+            query RecentAssetActivity($since: Float!, $cursor: String, $limit: Int!, $eventLimit: Int!) {
+              runsOrError(filter: {updatedAfter: $since}, cursor: $cursor, limit: $limit) {
+                __typename
+                ... on Runs {
+                  results {
+                    runId
+                    status
+                    updateTime
+                    tags {
+                      key
+                      value
+                    }
+                    assetSelection {
+                      path
+                    }
+                    eventConnection(limit: $eventLimit) {
+                      events {
+                        __typename
+                        ... on MaterializationEvent {
+                          timestamp
+                          partition
+                          assetKey {
+                            path
+                          }
+                        }
+                        ... on FailedToMaterializeEvent {
+                          timestamp
+                          partition
+                          assetKey {
+                            path
+                          }
+                          materializationFailureType
+                          materializationFailureReason
+                          metadataEntries {
+                            __typename
+                            label
+                            ... on TextMetadataEntry {
+                              text
+                            }
+                          }
+                        }
+                        ... on ObservationEvent {
+                          timestamp
+                          partition
+                          assetKey {
+                            path
+                          }
+                          metadataEntries {
+                            __typename
+                            label
+                            ... on TextMetadataEntry {
+                              text
+                            }
+                          }
+                        }
+                        ... on AssetMaterializationPlannedEvent {
+                          timestamp
+                          assetKey {
+                            path
+                          }
+                        }
+                      }
+                      cursor
+                      hasMore
+                    }
+                  }
+                }
+                ... on InvalidPipelineRunsFilterError {
+                  message
+                }
+                ... on PythonError {
+                  message
+                  stack
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {
+            "since": since,
+            "cursor": cursor,
+            "limit": limit,
+            "eventLimit": event_limit,
+        }
+        response = self.execute(
+            query=query,
+            operation_name="RecentAssetActivity",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return RecentAssetActivity.model_validate(data)
+
     def recent_failed_runs(
         self,
         since: float,
@@ -294,3 +394,90 @@ class DagsterGraphQLClient(BaseClient):
         )
         data = self.get_data(response)
         return RecentFailedRuns.model_validate(data)
+
+    def run_asset_activity(
+        self,
+        run_id: str,
+        limit: int,
+        cursor: Union[Optional[str], UnsetType] = UNSET,
+        **kwargs: Any,
+    ) -> RunAssetActivity:
+        query = gql("""
+            query RunAssetActivity($runId: ID!, $cursor: String, $limit: Int!) {
+              runOrError(runId: $runId) {
+                __typename
+                ... on Run {
+                  eventConnection(afterCursor: $cursor, limit: $limit) {
+                    events {
+                      __typename
+                      ... on MaterializationEvent {
+                        timestamp
+                        partition
+                        assetKey {
+                          path
+                        }
+                      }
+                      ... on FailedToMaterializeEvent {
+                        timestamp
+                        partition
+                        assetKey {
+                          path
+                        }
+                        materializationFailureType
+                        materializationFailureReason
+                        metadataEntries {
+                          __typename
+                          label
+                          ... on TextMetadataEntry {
+                            text
+                          }
+                        }
+                      }
+                      ... on ObservationEvent {
+                        timestamp
+                        partition
+                        assetKey {
+                          path
+                        }
+                        metadataEntries {
+                          __typename
+                          label
+                          ... on TextMetadataEntry {
+                            text
+                          }
+                        }
+                      }
+                      ... on AssetMaterializationPlannedEvent {
+                        timestamp
+                        assetKey {
+                          path
+                        }
+                      }
+                    }
+                    cursor
+                    hasMore
+                  }
+                }
+                ... on RunNotFoundError {
+                  message
+                }
+                ... on PythonError {
+                  message
+                  stack
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {
+            "runId": run_id,
+            "cursor": cursor,
+            "limit": limit,
+        }
+        response = self.execute(
+            query=query,
+            operation_name="RunAssetActivity",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return RunAssetActivity.model_validate(data)
