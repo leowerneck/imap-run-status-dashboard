@@ -298,6 +298,7 @@ class AssetsStatusTable(UIElem):
     def __init__(self) -> None:
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
+        self.show_unpartitioned_assets = False
         self.visible_statuses = set(StatusSummary.STATUSES) - {"not-run"}
         self.stale_partition_filter = StalePartitionFiltering.ACTIVE_ONLY
         self.window_start: datetime | None = None
@@ -384,6 +385,10 @@ class AssetsStatusTable(UIElem):
         self.visible_statuses = statuses
         self._apply_filters()
 
+    def set_show_unpartitioned_assets(self, show: bool) -> None:
+        self.show_unpartitioned_assets = show
+        self._apply_filters()
+
     def set_stale_partition_filter(self, mode: StalePartitionFiltering) -> None:
         self.stale_partition_filter = mode
         self._apply_filters()
@@ -394,17 +399,26 @@ class AssetsStatusTable(UIElem):
         self._apply_filters()
 
     def rows_in_stale_scope(self) -> list[AssetStatusRow]:
-        return [row for row in self.all_rows if self._matches_stale_filter(row)]
+        return [
+            row
+            for row in self.all_rows
+            if self._matches_unpartitioned_filter(row)
+            and self._matches_stale_filter(row)
+        ]
 
     def _apply_filters(self) -> None:
         self.table.rows = [
             row
             for row in self.all_rows
-            if self._matches_stale_filter(row)
+            if self._matches_unpartitioned_filter(row)
+            and self._matches_stale_filter(row)
             and row["status"] in self.visible_statuses
             and self._matches_column_filters(row)
         ]
         self.table.update()
+
+    def _matches_unpartitioned_filter(self, row: AssetStatusRow) -> bool:
+        return self.show_unpartitioned_assets or bool(row["partition"])
 
     def _matches_stale_filter(self, row: AssetStatusRow) -> bool:
         if self.window_start is None or self.window_end is None:
@@ -488,13 +502,16 @@ class AssetToolbar(UIElem):
         *,
         on_window_change: Callable[..., object],
         on_stale_filter_change: Callable[..., object],
+        on_unpartitioned_asset_change: Callable[..., object],
         on_refresh: Callable[..., object],
     ) -> None:
         self.on_window_change = on_window_change
         self.on_stale_filter_change = on_stale_filter_change
+        self.on_unpartitioned_asset_change = on_unpartitioned_asset_change
         self.on_refresh = on_refresh
         self.window_select: Select
         self.stale_filter_select: Select
+        self.unpartitioned_asset_select: Select
         self.refresh_button: Button
 
     def render(self) -> None:
@@ -528,6 +545,16 @@ class AssetToolbar(UIElem):
                 .props("outlined")
                 .classes("w-56")
             )
+            self.unpartitioned_asset_select = (
+                ui.select(
+                    options={"hide": "Hide", "show": "Show"},
+                    value="hide",
+                    label="Assets without partitions",
+                    on_change=self.on_unpartitioned_asset_change,
+                )
+                .props("outlined")
+                .classes("w-56")
+            )
             self.refresh_button = ui.button(
                 "Refresh", icon="refresh", on_click=self.on_refresh
             ).props("unelevated")
@@ -535,6 +562,7 @@ class AssetToolbar(UIElem):
     def set_loading(self, loading: bool) -> None:
         self.window_select.set_enabled(not loading)
         self.stale_filter_select.set_enabled(not loading)
+        self.unpartitioned_asset_select.set_enabled(not loading)
         self.refresh_button.set_enabled(not loading)
 
 
@@ -554,6 +582,7 @@ class AssetsStatusView(UIElem):
             self.toolbar = AssetToolbar(
                 on_window_change=self._on_window_change,
                 on_stale_filter_change=self._on_stale_filter_change,
+                on_unpartitioned_asset_change=self._on_unpartitioned_asset_change,
                 on_refresh=self._refresh,
             ).build()
             self.loading_label = ui.label().classes("text-sm text-slate-500")
@@ -600,6 +629,12 @@ class AssetsStatusView(UIElem):
 
     def _on_status_filter_change(self, statuses: set[str]) -> None:
         self.table.set_visible_statuses(statuses)
+
+    def _on_unpartitioned_asset_change(self, event: object) -> None:
+        self.table.set_show_unpartitioned_assets(
+            getattr(event, "value", "hide") == "show"
+        )
+        self.summary.update(self.table.rows_in_stale_scope())
 
     async def _load_all_assets(self) -> None:
         total_started = perf_counter()
