@@ -142,6 +142,19 @@ def classify_asset_partitions(
     )
 
 
+def get_native_partition_categories(
+    client: DagsterGraphQLClient,
+    asset_key: Sequence[str],
+) -> dict[PartitionCategory, set[str]]:
+    """Return Dagster's authoritative native partition-status sets."""
+    result = client.asset_partition_state(
+        asset_key=AssetKeyInput(path=list(asset_key))
+    ).asset_node_or_error
+    if not isinstance(result, AssetNode):
+        raise PartitionClassificationError(result.message)
+    return _native_partition_categories(result)
+
+
 def _native_partition_categories(
     node: AssetNode,
 ) -> dict[PartitionCategory, set[str]]:

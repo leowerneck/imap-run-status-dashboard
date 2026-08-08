@@ -17,6 +17,7 @@ from dagster_graphql_client.run_asset_activity import (
     RunAssetActivityRunOrErrorRun as ActivityRun,
 )
 from demo_api import client_headers, graphql_url
+from partition_classifier import PartitionCategory, get_native_partition_categories
 
 
 RUN_PAGE_SIZE = 100
@@ -134,7 +135,10 @@ class DagsterAssetsDataSource:
                             terminal_keys.add((activity.asset_path, activity.partition))
                             _keep_latest(latest, activity, asset_paths)
 
-                    if run_record.status in ACTIVE_RUN_STATUSES:
+                    if (
+                        run_record.status in ACTIVE_RUN_STATUSES
+                        or run_record.status is RunStatus.FAILURE
+                    ):
                         planned_paths = {
                             tuple(event.asset_key.path)
                             for event in events
@@ -149,6 +153,11 @@ class DagsterAssetsDataSource:
                             if (path, partition) in terminal_keys:
                                 continue
                             updated = run_record.update_time or since
+                            inferred_status = (
+                                "failed"
+                                if run_record.status is RunStatus.FAILURE
+                                else "materializing"
+                            )
                             _keep_latest(
                                 latest,
                                 _ActivityRow(
@@ -156,7 +165,7 @@ class DagsterAssetsDataSource:
                                     partition=partition,
                                     timestamp=_format_unix_seconds(updated),
                                     sort_timestamp=updated,
-                                    status="materializing",
+                                    status=inferred_status,
                                 ),
                                 asset_paths,
                             )
@@ -165,6 +174,8 @@ class DagsterAssetsDataSource:
                 if len(result.results) < RUN_PAGE_SIZE or next_cursor == cursor:
                     break
                 cursor = next_cursor
+
+            _reconcile_native_statuses(client, latest)
 
         return [_row_from_activity(row) for row in latest.values()]
 
@@ -249,7 +260,24 @@ def _keep_latest(
         return
     key = (candidate.asset_path, candidate.partition)
     existing = rows.get(key)
-    if existing is None or candidate.sort_timestamp >= existing.sort_timestamp:
+    failed_beats_in_flight = (
+        candidate.status == "failed"
+        and existing is not None
+        and existing.status == "materializing"
+    )
+    in_flight_does_not_beat_failed = (
+        candidate.status == "materializing"
+        and existing is not None
+        and existing.status == "failed"
+    )
+    if (
+        existing is None
+        or failed_beats_in_flight
+        or (
+            not in_flight_does_not_beat_failed
+            and candidate.sort_timestamp >= existing.sort_timestamp
+        )
+    ):
         rows[key] = candidate
 
 
@@ -264,3 +292,36 @@ def _row_from_activity(activity: _ActivityRow) -> AssetStatusRow:
         "skip_reason": activity.skip_reason,
         "missing_files": activity.missing_files,
     }
+
+
+def _reconcile_native_statuses(
+    client: DagsterGraphQLClient,
+    rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
+) -> None:
+    """Replace event heuristics with Dagster's current native status where known."""
+    for asset_path in {asset_path for asset_path, _partition in rows}:
+        native = get_native_partition_categories(client, asset_path)
+        status_by_partition = {
+            partition: category.value
+            for category in (
+                PartitionCategory.MATERIALIZED,
+                PartitionCategory.MATERIALIZING,
+                PartitionCategory.FAILED,
+            )
+            for partition in native[category]
+        }
+        for key, row in tuple(rows.items()):
+            if row.asset_path != asset_path:
+                continue
+            native_status = status_by_partition.get(row.partition)
+            if native_status is None or native_status == row.status:
+                continue
+            rows[key] = _ActivityRow(
+                asset_path=row.asset_path,
+                partition=row.partition,
+                timestamp=row.timestamp,
+                sort_timestamp=row.sort_timestamp,
+                status=native_status,
+                skip_reason="",
+                missing_files="",
+            )
