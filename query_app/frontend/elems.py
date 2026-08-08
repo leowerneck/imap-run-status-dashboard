@@ -323,11 +323,11 @@ class AssetsStatusView(UIElem):
     async def _load_scope(self, scope: str) -> None:
         if scope == "all":
             label = "all assets"
-            asset_paths = None
+            assets = tuple(self.assets)
         else:
             asset = self.assets[int(scope)]
             label = asset.label
-            asset_paths = frozenset({asset.path})
+            assets = (asset,)
 
         self._set_loading(
             True,
@@ -337,7 +337,7 @@ class AssetsStatusView(UIElem):
             rows = await run.io_bound(
                 self.data_source.load_recent_status_rows,
                 hours=self.window_hours,
-                asset_paths=asset_paths,
+                assets=assets,
             )
             self.table.set_rows(rows)
             self.summary.update(rows)

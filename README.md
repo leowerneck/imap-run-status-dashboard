@@ -91,6 +91,9 @@ uv run python -m query_app.frontend.nicegui_app
 The dashboard defaults to the past 72 hours and can query 24-hour, 3-day,
 7-day, or 30-day windows. It pages through runs updated during the selected
 window and through each run's event connection, producing one latest-activity
-row per asset partition. Asset definitions are loaded separately for the asset
-scope selector; the dashboard does not classify every historical partition at
-startup.
+row per asset partition. Asset definitions and their current partition keys are
+loaded separately to establish the expected row set. Existing partitions with
+no run or relevant event inside the selected window are classified as
+`not-run`; recent activity is then overlaid and reconciled with Dagster's native
+partition status. The dashboard does not scan historical events for every
+partition at startup.

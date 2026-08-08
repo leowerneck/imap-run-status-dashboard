@@ -47,6 +47,7 @@ class AssetOption:
     label: str
     path: tuple[str, ...]
     is_partitioned: bool | None
+    partition_keys: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +71,7 @@ class DagsterAssetsDataSource:
                     label=" / ".join(node.asset_key.path),
                     path=tuple(node.asset_key.path),
                     is_partitioned=node.is_partitioned,
+                    partition_keys=tuple(node.partition_keys),
                 )
                 for node in client.all_asset_definitions().asset_nodes
             }
@@ -82,10 +84,11 @@ class DagsterAssetsDataSource:
         self,
         *,
         hours: int,
-        asset_paths: frozenset[tuple[str, ...]] | None = None,
+        assets: tuple[AssetOption, ...],
     ) -> list[AssetStatusRow]:
         """Load recent partition activity without expanding every asset."""
         since = time() - hours * 60 * 60
+        asset_paths = frozenset(asset.path for asset in assets)
         latest: dict[tuple[tuple[str, ...], str], _ActivityRow] = {}
         with self._client() as client:
             cursor: str | None = None
@@ -176,6 +179,22 @@ class DagsterAssetsDataSource:
                 cursor = next_cursor
 
             _reconcile_native_statuses(client, latest)
+
+        for asset in assets:
+            expected_partitions = (
+                asset.partition_keys if asset.is_partitioned else ("",)
+            )
+            for partition in expected_partitions:
+                latest.setdefault(
+                    (asset.path, partition),
+                    _ActivityRow(
+                        asset_path=asset.path,
+                        partition=partition,
+                        timestamp="",
+                        sort_timestamp=float("-inf"),
+                        status="not-run",
+                    ),
+                )
 
         return [_row_from_activity(row) for row in latest.values()]
 
