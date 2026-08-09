@@ -25,6 +25,11 @@ from .partition_time import (
 logger = logging.getLogger("uvicorn.error.query_app.ui")
 
 
+def _format_status_timestamp(value: datetime) -> str:
+    formatted = value.astimezone(UTC).isoformat(sep="_", timespec="seconds")
+    return f"{formatted[:-6]} {formatted[-6:]}"
+
+
 class UIElem(ABC):
     @abstractmethod
     def render(self) -> None:
@@ -891,8 +896,8 @@ class AssetsStatusView(UIElem):
             self.summary.update(self.table.rows_in_timestamp_scope())
             self.loading_label.set_text(
                 f"{len(rows):,} partitions loaded · "
-                f"{window_start.isoformat(timespec='seconds')} to "
-                f"{window_end.isoformat(timespec='seconds')}"
+                f"{_format_status_timestamp(window_start)} to "
+                f"{_format_status_timestamp(window_end)}"
             )
             ui_elapsed = perf_counter() - ui_started
             logger.info(
