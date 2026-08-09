@@ -155,6 +155,37 @@ def get_native_partition_categories(
     return _native_partition_categories(result)
 
 
+def get_skipped_partition_details(
+    client: DagsterGraphQLClient,
+    asset_key: Sequence[str],
+    partitions: Sequence[str],
+    *,
+    history_page_size: int = DEFAULT_HISTORY_PAGE_SIZE,
+    history_partition_batch_size: int = DEFAULT_HISTORY_PARTITION_BATCH_SIZE,
+) -> dict[str, SkippedPartition]:
+    """Return latest skip details for only the requested partition keys."""
+    if not partitions:
+        return {}
+    markers = _load_skip_markers(
+        client,
+        AssetKeyInput(path=list(asset_key)),
+        partitions,
+        set(partitions),
+        page_size=history_page_size,
+        partition_batch_size=history_partition_batch_size,
+    )
+    return {
+        partition: SkippedPartition(
+            partition=partition,
+            timestamp=marker.timestamp,
+            reason=marker.reason,
+            metadata=marker.metadata,
+        )
+        for partition, marker in markers.items()
+        if marker.skipped
+    }
+
+
 def _native_partition_categories(
     node: AssetNode,
 ) -> dict[PartitionCategory, set[str]]:

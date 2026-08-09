@@ -16,7 +16,12 @@ from nicegui.elements.table import Table
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
 from .filtering import is_valid_regex, matches_regex, matches_search_expression
-from .partition_time import StalePartitionFiltering, include_partition
+from .partition_time import (
+    PartitionTimestampUsage,
+    StalePartitionFiltering,
+    include_partition,
+    partition_overlaps_window,
+)
 
 
 logger = logging.getLogger("uvicorn.error.query_app.ui")
@@ -300,6 +305,7 @@ class AssetsStatusTable(UIElem):
         self.all_rows: list[AssetStatusRow] = []
         self.show_unpartitioned_assets = False
         self.visible_statuses = set(StatusSummary.STATUSES) - {"not-run"}
+        self.timestamp_usage = PartitionTimestampUsage.STALE_ONLY
         self.stale_partition_filter = StalePartitionFiltering.ACTIVE_ONLY
         self.window_start: datetime | None = None
         self.window_end: datetime | None = None
@@ -426,6 +432,10 @@ class AssetsStatusTable(UIElem):
         self.stale_partition_filter = mode
         self._apply_filters()
 
+    def set_timestamp_usage(self, mode: PartitionTimestampUsage) -> None:
+        self.timestamp_usage = mode
+        self._apply_filters()
+
     def set_activity_window(self, start: datetime, end: datetime) -> None:
         self.window_start = start
         self.window_end = end
@@ -456,6 +466,12 @@ class AssetsStatusTable(UIElem):
     def _matches_stale_filter(self, row: AssetStatusRow) -> bool:
         if self.window_start is None or self.window_end is None:
             return True
+        if self.timestamp_usage is PartitionTimestampUsage.TIMESTAMP_FILTERING:
+            return row["updated_in_window"] or partition_overlaps_window(
+                row["partition"],
+                window_start=self.window_start,
+                window_end=self.window_end,
+            )
         return include_partition(
             row["partition"],
             row["status"],
@@ -623,20 +639,25 @@ class AssetToolbar(UIElem):
         *,
         on_start_change: Callable[..., object],
         on_end_change: Callable[..., object],
+        on_timestamp_usage_change: Callable[..., object],
         on_stale_filter_change: Callable[..., object],
         on_unpartitioned_asset_change: Callable[..., object],
         on_refresh: Callable[..., object],
     ) -> None:
         self.on_start_change = on_start_change
         self.on_end_change = on_end_change
+        self.on_timestamp_usage_change = on_timestamp_usage_change
         self.on_stale_filter_change = on_stale_filter_change
         self.on_unpartitioned_asset_change = on_unpartitioned_asset_change
         self.on_refresh = on_refresh
         self.start_select: Select
         self.end_select: Select
+        self.timestamp_usage_select: Select
         self.stale_filter_select: Select
         self.unpartitioned_asset_select: Select
         self.refresh_button: Button
+        self.loading = False
+        self.timestamp_usage = PartitionTimestampUsage.STALE_ONLY
 
     def render(self) -> None:
         with ui.row().classes("w-full items-end gap-3"):
@@ -672,6 +693,23 @@ class AssetToolbar(UIElem):
                 .props("outlined")
                 .classes("w-52")
             )
+            self.timestamp_usage_select = (
+                ui.select(
+                    options={
+                        PartitionTimestampUsage.STALE_ONLY.value: (
+                            "Stale determination only"
+                        ),
+                        PartitionTimestampUsage.TIMESTAMP_FILTERING.value: (
+                            "Timestamp filtering"
+                        ),
+                    },
+                    value=PartitionTimestampUsage.STALE_ONLY.value,
+                    label="Partition timestamp usage",
+                    on_change=self.on_timestamp_usage_change,
+                )
+                .props("outlined")
+                .classes("w-60")
+            )
             self.stale_filter_select = (
                 ui.select(
                     options={
@@ -701,11 +739,21 @@ class AssetToolbar(UIElem):
             ).props("unelevated")
 
     def set_loading(self, loading: bool) -> None:
+        self.loading = loading
         self.start_select.set_enabled(not loading)
         self.end_select.set_enabled(not loading)
-        self.stale_filter_select.set_enabled(not loading)
+        self.timestamp_usage_select.set_enabled(not loading)
+        self.stale_filter_select.set_enabled(
+            not loading and self.timestamp_usage is PartitionTimestampUsage.STALE_ONLY
+        )
         self.unpartitioned_asset_select.set_enabled(not loading)
         self.refresh_button.set_enabled(not loading)
+
+    def set_timestamp_usage(self, mode: PartitionTimestampUsage) -> None:
+        self.timestamp_usage = mode
+        self.stale_filter_select.set_enabled(
+            not self.loading and mode is PartitionTimestampUsage.STALE_ONLY
+        )
 
     def restore_start_value(self, value: str) -> None:
         self.start_select.value = value
@@ -723,6 +771,7 @@ class AssetsStatusView(UIElem):
         self.custom_days_before = 3.0
         self.custom_start = datetime.now(UTC) - timedelta(days=3)
         self.custom_end = datetime.now(UTC)
+        self.timestamp_usage = PartitionTimestampUsage.STALE_ONLY
         self.toolbar: AssetToolbar
         self.summary: StatusSummary
         self.table: AssetsStatusTable
@@ -734,6 +783,7 @@ class AssetsStatusView(UIElem):
             self.toolbar = AssetToolbar(
                 on_start_change=self._on_start_change,
                 on_end_change=self._on_end_change,
+                on_timestamp_usage_change=self._on_timestamp_usage_change,
                 on_stale_filter_change=self._on_stale_filter_change,
                 on_unpartitioned_asset_change=self._on_unpartitioned_asset_change,
                 on_refresh=self._refresh,
@@ -811,6 +861,15 @@ class AssetsStatusView(UIElem):
         self.table.set_stale_partition_filter(StalePartitionFiltering(str(value)))
         self.summary.update(self.table.rows_in_stale_scope())
 
+    async def _on_timestamp_usage_change(self, event: object) -> None:
+        value = getattr(event, "value", None)
+        if value is None:
+            return
+        self.timestamp_usage = PartitionTimestampUsage(str(value))
+        self.toolbar.set_timestamp_usage(self.timestamp_usage)
+        self.table.set_timestamp_usage(self.timestamp_usage)
+        await self._load_all_assets()
+
     def _on_status_filter_change(self, statuses: set[str]) -> None:
         self.table.set_visible_statuses(statuses)
 
@@ -872,6 +931,10 @@ class AssetsStatusView(UIElem):
                 self.data_source.load_recent_status_rows,
                 start=window_start,
                 end=window_end,
+                timestamp_filtering=(
+                    self.timestamp_usage
+                    is PartitionTimestampUsage.TIMESTAMP_FILTERING
+                ),
                 assets=tuple(self.assets),
             )
             data_elapsed = perf_counter() - data_started

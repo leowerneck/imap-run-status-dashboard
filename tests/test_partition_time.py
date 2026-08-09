@@ -5,6 +5,7 @@ from query_app.frontend.partition_time import (
     StalePartitionFiltering,
     include_partition,
     is_stale_partition,
+    partition_overlaps_window,
     partition_timestamp_range,
 )
 
@@ -61,6 +62,27 @@ class PartitionTimestampRangeTests(TestCase):
                 window_end=self.WINDOW_END,
             )
         )
+
+    def test_partition_overlap_requires_a_recognized_overlapping_range(self) -> None:
+        self.assertTrue(
+            partition_overlaps_window(
+                "current_2026-05-18T00:00:00_to_2026-05-20T00:00:00",
+                window_start=self.WINDOW_START,
+                window_end=self.WINDOW_END,
+            )
+        )
+        for partition in (
+            "old_2026-05-10T00:00:00_to_2026-05-11T00:00:00",
+            "ordinary_partition",
+            "",
+        ):
+            self.assertFalse(
+                partition_overlaps_window(
+                    partition,
+                    window_start=self.WINDOW_START,
+                    window_end=self.WINDOW_END,
+                )
+            )
 
     def test_stale_filtering_modes(self) -> None:
         stale = "old_2026-05-10T00:00:00_to_2026-05-11T00:00:00"

@@ -19,7 +19,13 @@ from dagster_graphql_client.run_asset_activity import (
     RunAssetActivityRunOrErrorRun as ActivityRun,
 )
 from demo_api import client_headers, dagster_ui_url, graphql_url
-from partition_classifier import PartitionCategory, get_native_partition_categories
+from partition_classifier import (
+    PartitionCategory,
+    get_native_partition_categories,
+    get_skipped_partition_details,
+)
+
+from .partition_time import partition_overlaps_window
 
 
 logger = logging.getLogger("uvicorn.error.query_app.data")
@@ -47,6 +53,7 @@ class AssetStatusRow(TypedDict):
     asset_url: str
     partition_url: str
     status_url: str
+    updated_in_window: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +71,7 @@ class _ActivityRow:
     timestamp: str
     sort_timestamp: float
     status: str
+    updated_in_window: bool = True
     skip_reason: str = ""
     missing_files: str = ""
 
@@ -99,6 +107,7 @@ class DagsterAssetsDataSource:
         *,
         start: datetime,
         end: datetime,
+        timestamp_filtering: bool,
         assets: tuple[AssetOption, ...],
     ) -> list[AssetStatusRow]:
         """Load recent partition activity without expanding every asset."""
@@ -110,6 +119,20 @@ class DagsterAssetsDataSource:
         run_pages = 0
         runs = 0
         event_pages = 0
+        overlapping_keys = (
+            {
+                (asset.path, partition)
+                for asset in assets
+                for partition in asset.partition_keys
+                if partition_overlaps_window(
+                    partition,
+                    window_start=start,
+                    window_end=end,
+                )
+            }
+            if timestamp_filtering
+            else set()
+        )
         activity_started = perf_counter()
         with self._client() as client:
             cursor: str | None = None
@@ -158,7 +181,12 @@ class DagsterAssetsDataSource:
 
                     terminal_keys: set[tuple[tuple[str, ...], str]] = set()
                     for event in events:
-                        activity = _activity_from_event(event, partition)
+                        activity = _activity_from_event(
+                            event,
+                            partition,
+                            window_start=since,
+                            window_end=until,
+                        )
                         if activity is not None:
                             terminal_keys.add((activity.asset_path, activity.partition))
                             _keep_latest(latest, activity, asset_paths)
@@ -194,6 +222,7 @@ class DagsterAssetsDataSource:
                                     timestamp=_format_unix_seconds(updated),
                                     sort_timestamp=updated,
                                     status=inferred_status,
+                                    updated_in_window=since <= updated <= until,
                                 ),
                                 asset_paths,
                             )
@@ -203,10 +232,27 @@ class DagsterAssetsDataSource:
                     break
                 cursor = next_cursor
 
+            for asset_path, partition in overlapping_keys:
+                latest.setdefault(
+                    (asset_path, partition),
+                    _ActivityRow(
+                        asset_path=asset_path,
+                        partition=partition,
+                        timestamp="",
+                        sort_timestamp=float("-inf"),
+                        status="not-run",
+                        updated_in_window=False,
+                    ),
+                )
+
             activity_elapsed = perf_counter() - activity_started
             reconcile_started = perf_counter()
             if end >= datetime.now(UTC) - timedelta(minutes=5):
                 _reconcile_native_statuses(client, latest)
+            elif overlapping_keys:
+                _reconcile_native_statuses(client, latest, keys=overlapping_keys)
+            if overlapping_keys:
+                _reconcile_skipped_statuses(client, latest, overlapping_keys)
             reconcile_elapsed = perf_counter() - reconcile_started
 
         logger.info(
@@ -242,6 +288,7 @@ class DagsterAssetsDataSource:
                         timestamp="",
                         sort_timestamp=float("-inf"),
                         status="not-run",
+                        updated_in_window=False,
                     ),
                 )
         synthesis_elapsed = perf_counter() - synthesis_started
@@ -282,7 +329,13 @@ def _format_unix_seconds(value: float) -> str:
     return datetime.fromtimestamp(value, tz=UTC).isoformat(timespec="seconds")
 
 
-def _activity_from_event(event: object, run_partition: str) -> _ActivityRow | None:
+def _activity_from_event(
+    event: object,
+    run_partition: str,
+    *,
+    window_start: float,
+    window_end: float,
+) -> _ActivityRow | None:
     typename = getattr(event, "typename__", "")
     if typename not in {
         "MaterializationEvent",
@@ -327,6 +380,7 @@ def _activity_from_event(event: object, run_partition: str) -> _ActivityRow | No
         timestamp=_format_dagster_timestamp(timestamp),
         sort_timestamp=float(timestamp) / 1_000,
         status=status,
+        updated_in_window=window_start <= float(timestamp) / 1_000 <= window_end,
         skip_reason=reason,
         missing_files=missing_files,
     )
@@ -388,15 +442,19 @@ def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusR
         "asset_url": f"{asset_url}?view=overview",
         "partition_url": partition_url,
         "status_url": f"{asset_url}?{urlencode(status_query)}",
+        "updated_in_window": activity.updated_in_window,
     }
 
 
 def _reconcile_native_statuses(
     client: DagsterGraphQLClient,
     rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
+    *,
+    keys: set[tuple[tuple[str, ...], str]] | None = None,
 ) -> None:
     """Replace event heuristics with Dagster's current native status where known."""
-    for asset_path in {asset_path for asset_path, _partition in rows}:
+    target_keys = set(rows) if keys is None else keys
+    for asset_path in {asset_path for asset_path, _partition in target_keys}:
         native = get_native_partition_categories(client, asset_path)
         status_by_partition = {
             partition: category.value
@@ -408,7 +466,7 @@ def _reconcile_native_statuses(
             for partition in native[category]
         }
         for key, row in tuple(rows.items()):
-            if row.asset_path != asset_path:
+            if key not in target_keys or row.asset_path != asset_path:
                 continue
             native_status = status_by_partition.get(row.partition)
             if native_status is None or native_status == row.status:
@@ -419,6 +477,46 @@ def _reconcile_native_statuses(
                 timestamp=row.timestamp,
                 sort_timestamp=row.sort_timestamp,
                 status=native_status,
+                updated_in_window=row.updated_in_window,
                 skip_reason="",
                 missing_files="",
             )
+
+
+def _reconcile_skipped_statuses(
+    client: DagsterGraphQLClient,
+    rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
+    keys: set[tuple[tuple[str, ...], str]],
+) -> None:
+    """Recover app-specific skipped state for overlapping unmaterialized keys."""
+    for asset_path in {asset_path for asset_path, _partition in keys}:
+        candidates = [
+            partition
+            for (row_asset_path, partition), row in rows.items()
+            if (row_asset_path, partition) in keys
+            and row_asset_path == asset_path
+            and row.status == PartitionCategory.NOT_RUN.value
+        ]
+        for partition, detail in get_skipped_partition_details(
+            client, asset_path, candidates
+        ).items():
+            key = (asset_path, partition)
+            existing = rows[key]
+            metadata = dict(detail.metadata)
+            rows[key] = _ActivityRow(
+                asset_path=asset_path,
+                partition=partition,
+                timestamp=_format_dagster_timestamp(detail.timestamp),
+                sort_timestamp=_dagster_timestamp_sort_key(detail.timestamp),
+                status=PartitionCategory.SKIPPED.value,
+                updated_in_window=existing.updated_in_window,
+                skip_reason=detail.reason,
+                missing_files=metadata.get("missing_files", ""),
+            )
+
+
+def _dagster_timestamp_sort_key(value: str) -> float:
+    try:
+        return float(value) / 1_000
+    except ValueError:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()

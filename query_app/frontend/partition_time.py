@@ -11,6 +11,11 @@ class StalePartitionFiltering(StrEnum):
     HIDE_ALL = "hide_all"
 
 
+class PartitionTimestampUsage(StrEnum):
+    STALE_ONLY = "stale_only"
+    TIMESTAMP_FILTERING = "timestamp_filtering"
+
+
 _TIMESTAMP = (
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
     r"(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?"
@@ -44,6 +49,20 @@ def is_stale_partition(
         return False
     partition_start, partition_end = timestamp_range
     return partition_end < window_start or partition_start > window_end
+
+
+def partition_overlaps_window(
+    partition: str,
+    *,
+    window_start: datetime,
+    window_end: datetime,
+) -> bool:
+    """Return whether a recognized partition range overlaps the window."""
+    timestamp_range = partition_timestamp_range(partition)
+    if timestamp_range is None:
+        return False
+    partition_start, partition_end = timestamp_range
+    return partition_end >= window_start and partition_start <= window_end
 
 
 def include_partition(
