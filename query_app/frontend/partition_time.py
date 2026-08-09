@@ -79,11 +79,13 @@ def include_partition(
         window_start=window_start,
         window_end=window_end,
     )
-    if not stale or mode is StalePartitionFiltering.SHOW_ALL:
+    if mode is StalePartitionFiltering.SHOW_ALL:
         return True
+    if mode is StalePartitionFiltering.ACTIVE_ONLY:
+        return status != "not-run"
     if mode is StalePartitionFiltering.HIDE_ALL:
-        return False
-    return status != "not-run"
+        return not stale
+    return True
 
 
 def _parse_timestamp(value: str) -> datetime:

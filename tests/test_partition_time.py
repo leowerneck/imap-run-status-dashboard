@@ -119,3 +119,14 @@ class PartitionTimestampRangeTests(TestCase):
                 **common,
             )
         )
+
+    def test_active_only_excludes_non_stale_not_run_partitions(self) -> None:
+        current = "current_2026-05-18T00:00:00_to_2026-05-20T00:00:00"
+        common = {
+            "partition": current,
+            "mode": StalePartitionFiltering.ACTIVE_ONLY,
+            "window_start": self.WINDOW_START,
+            "window_end": self.WINDOW_END,
+        }
+        self.assertFalse(include_partition(status="not-run", **common))
+        self.assertTrue(include_partition(status="materialized", **common))
