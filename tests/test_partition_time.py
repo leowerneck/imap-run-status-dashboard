@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from unittest import TestCase
 
 from query_app.frontend.partition_time import (
-    StalePartitionFiltering,
+    TimestampFiltering,
     include_partition,
     is_stale_partition,
     partition_overlaps_window,
@@ -84,49 +84,32 @@ class PartitionTimestampRangeTests(TestCase):
                 )
             )
 
-    def test_stale_filtering_modes(self) -> None:
-        stale = "old_2026-05-10T00:00:00_to_2026-05-11T00:00:00"
-        common = {
-            "partition": stale,
-            "window_start": self.WINDOW_START,
-            "window_end": self.WINDOW_END,
-        }
-        self.assertTrue(
-            include_partition(
-                status="not-run",
-                mode=StalePartitionFiltering.SHOW_ALL,
-                **common,
-            )
-        )
-        self.assertFalse(
-            include_partition(
-                status="not-run",
-                mode=StalePartitionFiltering.ACTIVE_ONLY,
-                **common,
-            )
-        )
-        self.assertTrue(
-            include_partition(
-                status="failed",
-                mode=StalePartitionFiltering.ACTIVE_ONLY,
-                **common,
-            )
-        )
-        self.assertFalse(
-            include_partition(
-                status="failed",
-                mode=StalePartitionFiltering.HIDE_ALL,
-                **common,
-            )
-        )
+    def test_timestamp_filtering_modes(self) -> None:
+        overlapping = "current_2026-05-18T00:00:00_to_2026-05-20T00:00:00"
+        outside = "old_2026-05-10T00:00:00_to_2026-05-11T00:00:00"
 
-    def test_active_only_excludes_non_stale_not_run_partitions(self) -> None:
-        current = "current_2026-05-18T00:00:00_to_2026-05-20T00:00:00"
-        common = {
-            "partition": current,
-            "mode": StalePartitionFiltering.ACTIVE_ONLY,
-            "window_start": self.WINDOW_START,
-            "window_end": self.WINDOW_END,
-        }
-        self.assertFalse(include_partition(status="not-run", **common))
-        self.assertTrue(include_partition(status="materialized", **common))
+        def included(
+            partition: str, updated: bool, mode: TimestampFiltering
+        ) -> bool:
+            return include_partition(
+                partition,
+                updated,
+                mode=mode,
+                window_start=self.WINDOW_START,
+                window_end=self.WINDOW_END,
+            )
+
+        self.assertTrue(included(outside, True, TimestampFiltering.ACTIVE_ONLY))
+        self.assertFalse(included(overlapping, False, TimestampFiltering.ACTIVE_ONLY))
+        self.assertTrue(
+            included(overlapping, False, TimestampFiltering.ACTIVE_OR_PARTITION)
+        )
+        self.assertTrue(
+            included(outside, True, TimestampFiltering.ACTIVE_OR_PARTITION)
+        )
+        self.assertTrue(
+            included(overlapping, False, TimestampFiltering.PARTITION_ONLY)
+        )
+        self.assertFalse(
+            included(outside, True, TimestampFiltering.PARTITION_ONLY)
+        )

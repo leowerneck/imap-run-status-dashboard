@@ -5,15 +5,10 @@ from enum import StrEnum
 import re
 
 
-class StalePartitionFiltering(StrEnum):
-    SHOW_ALL = "show_all"
+class TimestampFiltering(StrEnum):
     ACTIVE_ONLY = "active_only"
-    HIDE_ALL = "hide_all"
-
-
-class PartitionTimestampUsage(StrEnum):
-    STALE_ONLY = "stale_only"
-    TIMESTAMP_FILTERING = "timestamp_filtering"
+    ACTIVE_OR_PARTITION = "active_or_partition"
+    PARTITION_ONLY = "partition_only"
 
 
 _TIMESTAMP = (
@@ -67,25 +62,23 @@ def partition_overlaps_window(
 
 def include_partition(
     partition: str,
-    status: str,
+    updated_in_window: bool,
     *,
-    mode: StalePartitionFiltering,
+    mode: TimestampFiltering,
     window_start: datetime,
     window_end: datetime,
 ) -> bool:
-    """Apply the selected stale-partition policy to one status row."""
-    stale = is_stale_partition(
+    """Apply the selected timestamp-filtering policy to one status row."""
+    partition_in_range = partition_overlaps_window(
         partition,
         window_start=window_start,
         window_end=window_end,
     )
-    if mode is StalePartitionFiltering.SHOW_ALL:
-        return True
-    if mode is StalePartitionFiltering.ACTIVE_ONLY:
-        return status != "not-run"
-    if mode is StalePartitionFiltering.HIDE_ALL:
-        return not stale
-    return True
+    if mode is TimestampFiltering.ACTIVE_ONLY:
+        return updated_in_window
+    if mode is TimestampFiltering.ACTIVE_OR_PARTITION:
+        return updated_in_window or partition_in_range
+    return partition_in_range
 
 
 def _parse_timestamp(value: str) -> datetime:

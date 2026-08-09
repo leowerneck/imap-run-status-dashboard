@@ -107,7 +107,7 @@ class DagsterAssetsDataSource:
         *,
         start: datetime,
         end: datetime,
-        timestamp_filtering: bool,
+        include_partition_ranges: bool,
         assets: tuple[AssetOption, ...],
     ) -> list[AssetStatusRow]:
         """Load recent partition activity without expanding every asset."""
@@ -130,7 +130,7 @@ class DagsterAssetsDataSource:
                     window_end=end,
                 )
             }
-            if timestamp_filtering
+            if include_partition_ranges
             else set()
         )
         activity_started = perf_counter()
