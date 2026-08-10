@@ -12,11 +12,15 @@ from dagster_graphql_client.enums import (
     AssetMaterializationFailureType,
     RunStatus,
 )
+from dagster_graphql_client.failed_partition_runs import (
+    FailedPartitionRunsRunsOrErrorRuns as FailedPartitionRuns,
+)
 from dagster_graphql_client.recent_asset_activity import (
     RecentAssetActivityRunsOrErrorRuns as RecentRuns,
 )
 from dagster_graphql_client.run_asset_activity import (
     RunAssetActivityRunOrErrorRun as ActivityRun,
+    RunAssetActivityRunOrErrorRunEventConnectionEventsAssetMaterializationPlannedEvent as PlannedEvent,
     RunAssetActivityRunOrErrorRunEventConnectionEventsRunFailureEvent as RunFailureEvent,
 )
 from demo_api import client_headers, dagster_ui_url, graphql_url
@@ -35,6 +39,7 @@ logger = logging.getLogger("uvicorn.error.query_app.data")
 
 RUN_PAGE_SIZE = 100
 EVENT_PAGE_SIZE = 1_000
+RESOLUTION_EVENT_PAGE_SIZE = 100
 ACTIVE_RUN_STATUSES = {
     RunStatus.QUEUED,
     RunStatus.NOT_STARTED,
@@ -623,6 +628,7 @@ def _reconcile_run_failures(
 ) -> None:
     """Resolve aggregate failures through planned attempts and run failures."""
     failure_cache: dict[str, RunFailureEvent | None] = {}
+    partition_run_cache: dict[str, dict[tuple[str, ...], str]] = {}
     for asset_path in {asset_path for asset_path, _partition in keys}:
         candidates = [
             partition
@@ -632,11 +638,30 @@ def _reconcile_run_failures(
             and row.status == PartitionCategory.FAILED.value
             and row.event_id is None
         ]
-        resolved = {
-            partition: rows[(asset_path, partition)].run_id
-            for partition in candidates
-            if rows[(asset_path, partition)].run_id is not None
-        }
+        resolved: dict[str, str] = {}
+        for partition in candidates:
+            run_id = rows[(asset_path, partition)].run_id
+            if run_id is None:
+                if partition not in partition_run_cache:
+                    target_paths = {
+                        candidate_asset_path
+                        for (candidate_asset_path, candidate_partition), candidate_row
+                        in rows.items()
+                        if (candidate_asset_path, candidate_partition) in keys
+                        and candidate_partition == partition
+                        and candidate_row.status == PartitionCategory.FAILED.value
+                        and candidate_row.event_id is None
+                        and candidate_row.run_id is None
+                    }
+                    partition_run_cache[partition] = _failed_run_ids_by_asset(
+                        client,
+                        partition,
+                        target_paths,
+                        failure_cache,
+                    )
+                run_id = partition_run_cache[partition].get(asset_path)
+            if run_id is not None:
+                resolved[partition] = run_id
         for partition in set(candidates) - resolved.keys():
             key = (asset_path, partition)
             rows[key] = replace(
@@ -644,7 +669,6 @@ def _reconcile_run_failures(
                 status=PartitionCategory.NOT_FOUND.value,
             )
         for partition, resolved_run_id in resolved.items():
-            assert resolved_run_id is not None
             failure = failure_cache.get(resolved_run_id)
             if resolved_run_id not in failure_cache:
                 failure = _latest_run_failure_event(client, resolved_run_id)
@@ -689,6 +713,91 @@ def _reconcile_run_failures(
                 step_key=failure.step_key,
                 updated_in_window=existing.updated_in_window,
             )
+
+
+def _failed_run_ids_by_asset(
+    client: DagsterGraphQLClient,
+    partition: str,
+    target_paths: set[tuple[str, ...]],
+    failure_cache: dict[str, RunFailureEvent | None],
+) -> dict[tuple[str, ...], str]:
+    """Find the latest failed run selecting each asset for one partition."""
+    latest: dict[tuple[str, ...], tuple[float, str]] = {}
+    cursor: str | None = None
+    while True:
+        result = client.failed_partition_runs(
+            partition=partition,
+            cursor=cursor,
+            limit=RUN_PAGE_SIZE,
+        ).runs_or_error
+        if not isinstance(result, FailedPartitionRuns):
+            raise RuntimeError(result.message)
+        for run_record in result.results:
+            selected_paths = {
+                tuple(selection.path)
+                for selection in run_record.asset_selection or []
+            }
+            unresolved_paths = target_paths - latest.keys()
+            if not unresolved_paths <= selected_paths:
+                planned_paths, failure = _run_resolution_details(
+                    client, run_record.run_id
+                )
+                failure_cache[run_record.run_id] = failure
+            else:
+                planned_paths = set()
+            update_time = run_record.update_time or float("-inf")
+            for path in (selected_paths | planned_paths) & target_paths:
+                existing = latest.get(path)
+                if existing is None or update_time > existing[0]:
+                    latest[path] = (update_time, run_record.run_id)
+            if target_paths <= latest.keys():
+                return {
+                    path: run_id for path, (_updated, run_id) in latest.items()
+                }
+
+        next_cursor = result.results[-1].run_id if result.results else None
+        if (
+            len(result.results) < RUN_PAGE_SIZE
+            or not next_cursor
+            or next_cursor == cursor
+        ):
+            break
+        cursor = next_cursor
+    return {path: run_id for path, (_update_time, run_id) in latest.items()}
+
+
+def _run_resolution_details(
+    client: DagsterGraphQLClient,
+    run_id: str,
+) -> tuple[set[tuple[str, ...]], RunFailureEvent | None]:
+    paths: set[tuple[str, ...]] = set()
+    latest_failure: RunFailureEvent | None = None
+    cursor: str | None = None
+    while True:
+        result = client.run_asset_activity(
+            run_id=run_id,
+            cursor=cursor,
+            limit=RESOLUTION_EVENT_PAGE_SIZE,
+        ).run_or_error
+        if not isinstance(result, ActivityRun):
+            raise RuntimeError(result.message)
+        connection = result.event_connection
+        paths.update(
+            tuple(event.asset_key.path)
+            for event in connection.events
+            if isinstance(event, PlannedEvent) and event.asset_key is not None
+        )
+        for event in connection.events:
+            if isinstance(event, RunFailureEvent) and (
+                latest_failure is None
+                or _dagster_timestamp_sort_key(event.timestamp)
+                > _dagster_timestamp_sort_key(latest_failure.timestamp)
+            ):
+                latest_failure = event
+        next_cursor = connection.cursor
+        if not connection.has_more or not next_cursor or next_cursor == cursor:
+            return paths, latest_failure
+        cursor = next_cursor
 
 
 def _latest_run_failure_event(

@@ -1,0 +1,32 @@
+query FailedPartitionRuns(
+  $partition: String!
+  $cursor: String
+  $limit: Int!
+) {
+  runsOrError(
+    filter: {
+      tags: [{key: "dagster/partition", value: $partition}]
+      statuses: [FAILURE]
+    }
+    cursor: $cursor
+    limit: $limit
+  ) {
+    __typename
+    ... on Runs {
+      results {
+        runId
+        updateTime
+        assetSelection {
+          path
+        }
+      }
+    }
+    ... on InvalidPipelineRunsFilterError {
+      message
+    }
+    ... on PythonError {
+      message
+      stack
+    }
+  }
+}

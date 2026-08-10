@@ -63,6 +63,14 @@ from .exceptions import (
     GraphQLClientHttpError,
     GraphQLClientInvalidResponseError,
 )
+from .failed_partition_runs import (
+    FailedPartitionRuns,
+    FailedPartitionRunsRunsOrErrorInvalidPipelineRunsFilterError,
+    FailedPartitionRunsRunsOrErrorPythonError,
+    FailedPartitionRunsRunsOrErrorRuns,
+    FailedPartitionRunsRunsOrErrorRunsResults,
+    FailedPartitionRunsRunsOrErrorRunsResultsAssetSelection,
+)
 from .input_types import AssetKeyInput
 from .recent_asset_activity import (
     RecentAssetActivity,
@@ -233,6 +241,12 @@ __all__ = [
     "BaseClient",
     "BaseModel",
     "DagsterGraphQLClient",
+    "FailedPartitionRuns",
+    "FailedPartitionRunsRunsOrErrorInvalidPipelineRunsFilterError",
+    "FailedPartitionRunsRunsOrErrorPythonError",
+    "FailedPartitionRunsRunsOrErrorRuns",
+    "FailedPartitionRunsRunsOrErrorRunsResults",
+    "FailedPartitionRunsRunsOrErrorRunsResultsAssetSelection",
     "GraphQLClientError",
     "GraphQLClientGraphQLError",
     "GraphQLClientGraphQLMultiError",
