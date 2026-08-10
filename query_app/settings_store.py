@@ -1,6 +1,7 @@
 """Persistence for validated dashboard settings profiles."""
 
 from datetime import UTC, datetime
+import logging
 
 from pydantic import ValidationError
 from sqlalchemy.engine import Engine
@@ -8,6 +9,9 @@ from sqlmodel import Session, select
 
 from query_app.db import engine
 from query_app.models import AppSettings, AppSettingsState
+
+
+logger = logging.getLogger("uvicorn.error.query_app.settings")
 
 
 class AppSettingsStore:
@@ -26,7 +30,14 @@ class AppSettingsStore:
                 return AppSettingsState()
             try:
                 return AppSettingsState.model_validate(record.settings)
-            except ValidationError:
+            except ValidationError as exc:
+                logger.warning(
+                    "Saved application settings for profile %r are invalid; "
+                    "using defaults. Validation error: %s. Saved document: %r",
+                    self.profile,
+                    exc,
+                    record.settings,
+                )
                 return AppSettingsState()
 
     def save(self, settings: AppSettingsState) -> None:

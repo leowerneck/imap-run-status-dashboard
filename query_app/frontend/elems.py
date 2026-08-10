@@ -952,7 +952,7 @@ class AssetsStatusView(UIElem):
                 perf_counter() - started,
             )
         except Exception as exc:
-            self._show_error("Could not load assets", exc)
+            self._show_error("Could not list Dagster assets", exc)
         finally:
             self.toolbar.set_loading(False)
 
@@ -1117,6 +1117,17 @@ class AssetsStatusView(UIElem):
         total_started = perf_counter()
         window_end = self._selected_end()
         window_start = self._selected_start(window_end)
+        logger.info(
+            "Dashboard query: start=%s end=%s start_mode=%s end_mode=%s "
+            "timestamp_filtering=%s include_unpartitioned=%s assets=%d",
+            window_start.isoformat(),
+            window_end.isoformat(),
+            self.start_mode,
+            self.end_mode,
+            self.timestamp_filtering.value,
+            self.table.show_unpartitioned_assets,
+            len(self.assets),
+        )
         if window_start >= window_end:
             self._show_error(
                 "Could not load assets",
@@ -1173,7 +1184,7 @@ class AssetsStatusView(UIElem):
                 len(rows),
             )
         except Exception as exc:
-            self._show_error("Could not load assets", exc)
+            self._show_error("Could not load Dagster status rows", exc)
         finally:
             self.toolbar.set_loading(False)
 
@@ -1183,5 +1194,34 @@ class AssetsStatusView(UIElem):
             self.loading_label.set_text(message)
 
     def _show_error(self, message: str, exc: Exception) -> None:
+        response = getattr(exc, "response", None)
+        if response is not None:
+            request = getattr(response, "request", None)
+            request_method = getattr(request, "method", "unknown")
+            request_url = getattr(request, "url", "unknown")
+            try:
+                response_body = response.text
+            except Exception:  # pragma: no cover - defensive diagnostics
+                response_body = "<response body could not be decoded>"
+            logger.error(
+                "%s: %s: %s\nHTTP request: %s %s\nHTTP status: %s\n"
+                "HTTP response body:\n%s",
+                message,
+                type(exc).__name__,
+                exc,
+                request_method,
+                request_url,
+                getattr(response, "status_code", "unknown"),
+                response_body[:8_000],
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
+        else:
+            logger.error(
+                "%s: %s: %s",
+                message,
+                type(exc).__name__,
+                exc,
+                exc_info=(type(exc), exc, exc.__traceback__),
+            )
         self.loading_label.set_text(f"{message}: {exc}")
         ui.notify(message, type="negative")
