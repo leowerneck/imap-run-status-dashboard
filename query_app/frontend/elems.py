@@ -30,7 +30,7 @@ from .partition_time import (
     TimestampFiltering,
     include_partition,
 )
-from .summary import SUMMARY_DIMENSIONS, SummaryRow, summarize_status_rows
+from .summary import SUMMARY_DIMENSIONS, summarize_status_rows
 
 
 logger = logging.getLogger("uvicorn.error.query_app.ui")
@@ -163,6 +163,36 @@ class StatusSummary(UIElem):
 FilterValue = str | tuple[str, ...]
 
 
+class ActiveFiltersBar(UIElem):
+    """Always-visible representation of the filters shared by both views."""
+
+    def __init__(self, on_clear: Callable[[str], None]) -> None:
+        self.on_clear = on_clear
+
+    def render(self) -> None:
+        self.container = ui.row().classes("w-full items-center gap-2 flex-wrap")
+        self.update({})
+
+    def update(self, filters: dict[str, tuple[str, FilterValue]]) -> None:
+        self.container.clear()
+        with self.container:
+            ui.label("Active filters").classes("text-sm font-medium text-slate-600")
+            if not filters:
+                ui.label("None").classes("text-sm text-slate-400")
+                return
+            labels = {
+                str(column["name"]): str(column["label"])
+                for column in AssetsStatusTable.COLUMNS
+            }
+            for column, (mode, value) in filters.items():
+                display = ", ".join(value) if isinstance(value, tuple) else value
+                ui.button(
+                    f"{labels.get(column, column)}: {display}",
+                    icon="close",
+                    on_click=lambda _event, name=column: self.on_clear(name),
+                ).props("outline no-caps dense")
+
+
 class ColumnMenu(UIElem):
     """Reusable NiceGUI controls for sorting and filtering one table column."""
 
@@ -238,11 +268,15 @@ class ColumnMenu(UIElem):
             )
 
             with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("Clear filter", on_click=self._clear_filter).props(
+                self.clear_filter_button = ui.button(
+                    "Clear filter", on_click=self._clear_filter
+                ).props(
                     "flat no-caps color=grey"
                 )
                 ui.button("Cancel", on_click=self.dialog.close).props("flat no-caps")
-                ui.button("Apply", on_click=self._apply_filter).props(
+                self.apply_filter_button = ui.button(
+                    "Apply", on_click=self._apply_filter
+                ).props(
                     "unelevated no-caps"
                 )
 
@@ -253,6 +287,7 @@ class ColumnMenu(UIElem):
         label: str,
         current_filter: tuple[str, FilterValue] | None,
         grouping_enabled: bool | None = None,
+        filter_enabled: bool = True,
     ) -> None:
         self.column = column
         self.title.set_text(label)
@@ -269,6 +304,9 @@ class ColumnMenu(UIElem):
             "empty": "Is empty",
             "not_empty": "Is not empty",
         }
+        self.mode_select.set_visibility(filter_enabled)
+        self.clear_filter_button.set_visibility(filter_enabled)
+        self.apply_filter_button.set_visibility(filter_enabled)
         self.mode_select.update()
         self.mode_select.set_value(mode)
         if column == "status":
@@ -278,7 +316,12 @@ class ColumnMenu(UIElem):
             self.status_select.set_value(selected)
         else:
             self.text_input.set_value(value if isinstance(value, str) else "")
-        self._update_filter_control_visibility()
+        if filter_enabled:
+            self._update_filter_control_visibility()
+        else:
+            self.text_input.set_visibility(False)
+            self.pattern_help.set_visibility(False)
+            self.status_select.set_visibility(False)
         self.dialog.open()
 
     def _toggle_grouping(self) -> None:
@@ -536,8 +579,8 @@ class AssetsStatusTable(UIElem):
         self.column_menu = ColumnMenu(
             on_sort=self._set_sort,
             on_clear_sort=lambda: self._set_sort("", descending=False),
-            on_filter=self._set_column_filter,
-            on_clear_filter=self._clear_column_filter,
+            on_filter=self.set_column_filter,
+            on_clear_filter=self.clear_column_filter,
         ).build()
 
     def set_rows(self, rows: list[AssetStatusRow]) -> None:
@@ -656,13 +699,13 @@ class AssetsStatusTable(UIElem):
             current_filter=self.column_filters.get(column),
         )
 
-    def _set_column_filter(self, column: str, mode: str, value: FilterValue) -> None:
+    def set_column_filter(self, column: str, mode: str, value: FilterValue) -> None:
         self.column_filters[column] = (mode, value)
         self._refresh_column_metadata()
         self._apply_filters()
         self.on_settings_change()
 
-    def _clear_column_filter(self, column: str) -> None:
+    def clear_column_filter(self, column: str) -> None:
         self.column_filters.pop(column, None)
         self._refresh_column_metadata()
         self._apply_filters()
@@ -740,11 +783,19 @@ class AssetsStatusSummaryTable(UIElem):
         {"name": "not_found", "label": "Not found", "field": "not_found"},
     ]
 
-    def __init__(self, *, on_settings_change: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        *,
+        on_settings_change: Callable[[], None],
+        on_filter: Callable[[str, str, FilterValue], None],
+        on_clear_filter: Callable[[str], None],
+    ) -> None:
         self.on_settings_change = on_settings_change
+        self.on_filter = on_filter
+        self.on_clear_filter = on_clear_filter
         self.source_rows: list[AssetStatusRow] = []
         self.enabled_dimensions = set(SUMMARY_DIMENSIONS)
-        self.column_filters: dict[str, tuple[str, FilterValue]] = {}
+        self.shared_filters: dict[str, tuple[str, FilterValue]] = {}
         self.sort_column = "instrument"
         self.sort_descending = False
         self.columns = [
@@ -792,8 +843,8 @@ class AssetsStatusSummaryTable(UIElem):
         self.column_menu = ColumnMenu(
             on_sort=self._set_sort,
             on_clear_sort=lambda: self._set_sort("", descending=False),
-            on_filter=self._set_column_filter,
-            on_clear_filter=self._clear_column_filter,
+            on_filter=self.on_filter,
+            on_clear_filter=self.on_clear_filter,
             on_toggle_grouping=self._toggle_grouping,
         ).build()
 
@@ -803,14 +854,6 @@ class AssetsStatusSummaryTable(UIElem):
 
     def restore_settings(self, settings: AppSettingsState) -> None:
         self.enabled_dimensions = set(settings.summary_group_dimensions)
-        self.column_filters = {
-            column: (
-                item.mode,
-                tuple(item.value) if isinstance(item.value, list) else item.value,
-            )
-            for column, item in settings.summary_column_filters.items()
-            if any(definition["name"] == column for definition in self.COLUMNS)
-        }
         self.sort_column = settings.summary_sort_column
         self.sort_descending = settings.summary_sort_descending
         pagination = dict(self.table.pagination)
@@ -821,24 +864,15 @@ class AssetsStatusSummaryTable(UIElem):
         self._apply()
 
     def _apply(self) -> None:
-        rows = summarize_status_rows(self.source_rows, self.enabled_dimensions)
-        self.table.rows = [row for row in rows if self._matches_filters(row)]
+        self.table.rows = summarize_status_rows(self.source_rows, self.enabled_dimensions)
         self.table.update()
 
-    def _matches_filters(self, row: SummaryRow) -> bool:
-        for column, (mode, expected) in self.column_filters.items():
-            actual = "" if row[column] is None else str(row[column])  # type: ignore[literal-required]
-            if mode == "pattern" and isinstance(expected, str):
-                if not matches_search_expression(actual, expected):
-                    return False
-            elif mode == "regex" and isinstance(expected, str):
-                if not matches_regex(actual, expected):
-                    return False
-            elif mode == "empty" and actual:
-                return False
-            elif mode == "not_empty" and not actual:
-                return False
-        return True
+    def set_shared_filters(
+        self, filters: dict[str, tuple[str, FilterValue]]
+    ) -> None:
+        self.shared_filters = filters
+        self._refresh_column_metadata()
+        self.table.update()
 
     def _on_header_click(self, event: GenericEventArguments) -> None:
         column = str(event.args["column"])
@@ -846,10 +880,11 @@ class AssetsStatusSummaryTable(UIElem):
         self.column_menu.open(
             column=column,
             label=str(definition["label"]),
-            current_filter=self.column_filters.get(column),
+            current_filter=self.shared_filters.get(column),
             grouping_enabled=(
                 column in self.enabled_dimensions if column in SUMMARY_DIMENSIONS else None
             ),
+            filter_enabled=column in SUMMARY_DIMENSIONS,
         )
 
     def _toggle_grouping(self, column: str) -> None:
@@ -857,18 +892,6 @@ class AssetsStatusSummaryTable(UIElem):
             self.enabled_dimensions.remove(column)
         else:
             self.enabled_dimensions.add(column)
-        self._refresh_column_metadata()
-        self._apply()
-        self.on_settings_change()
-
-    def _set_column_filter(self, column: str, mode: str, value: FilterValue) -> None:
-        self.column_filters[column] = (mode, value)
-        self._refresh_column_metadata()
-        self._apply()
-        self.on_settings_change()
-
-    def _clear_column_filter(self, column: str) -> None:
-        self.column_filters.pop(column, None)
         self._refresh_column_metadata()
         self._apply()
         self.on_settings_change()
@@ -887,7 +910,7 @@ class AssetsStatusSummaryTable(UIElem):
     def _refresh_column_metadata(self) -> None:
         for column in self.columns:
             name = str(column["name"])
-            current_filter = self.column_filters.get(name)
+            current_filter = self.shared_filters.get(name)
             column["filter_value"] = "" if current_filter is None else current_filter[1]
             column["grouping_disabled"] = (
                 name in SUMMARY_DIMENSIONS and name not in self.enabled_dimensions
@@ -1150,15 +1173,30 @@ class AssetsStatusView(UIElem):
                 on_change=self._on_status_filter_change,
                 visible_statuses=set(self.settings.visible_statuses),
             ).build()
+            self.active_filters = ActiveFiltersBar(
+                on_clear=self._clear_shared_filter,
+            ).build()
             self.table = AssetsStatusTable(
                 on_metadata_change=self._on_metadata_change,
                 on_settings_change=self._on_table_settings_change,
             ).build()
-            self.table.restore_settings(self.settings)
+            shared_filter_settings = {
+                **self.settings.summary_column_filters,
+                **self.settings.column_filters,
+            }
+            self.table.restore_settings(
+                self.settings.model_copy(
+                    update={"column_filters": shared_filter_settings}
+                )
+            )
             self.summary_table = AssetsStatusSummaryTable(
                 on_settings_change=self._on_summary_settings_change,
+                on_filter=self._set_shared_filter,
+                on_clear_filter=self._clear_shared_filter,
             ).build()
             self.summary_table.restore_settings(self.settings)
+            self.summary_table.set_shared_filters(self.table.column_filters)
+            self.active_filters.update(self.table.column_filters)
             self._apply_view_visibility()
             self.start_dialog = DateTimePickerDialog(
                 title="Custom start date",
@@ -1263,11 +1301,21 @@ class AssetsStatusView(UIElem):
     def _on_summary_settings_change(self) -> None:
         self._schedule_settings_save()
 
+    def _set_shared_filter(
+        self, column: str, mode: str, value: FilterValue
+    ) -> None:
+        self.table.set_column_filter(column, mode, value)
+
+    def _clear_shared_filter(self, column: str) -> None:
+        self.table.clear_column_filter(column)
+
     def _update_summary(self) -> None:
         self.summary.update(
             self.table.rows_in_timestamp_scope(),
             self.table.rows_allowed_by_column_filters(),
         )
+        self.active_filters.update(self.table.column_filters)
+        self.summary_table.set_shared_filters(self.table.column_filters)
         self.summary_table.set_source_rows(self.table.visible_rows())
 
     def _schedule_settings_save(self) -> None:
@@ -1297,13 +1345,7 @@ class AssetsStatusView(UIElem):
             timestamp_filtering=self.timestamp_filtering.value,
             show_unpartitioned_assets=self.table.show_unpartitioned_assets,
             view_mode=self.view_mode,
-            summary_column_filters={
-                column: ColumnFilterSettings(
-                    mode=mode,  # type: ignore[arg-type]
-                    value=list(value) if isinstance(value, tuple) else value,
-                )
-                for column, (mode, value) in self.summary_table.column_filters.items()
-            },
+            summary_column_filters={},
             summary_sort_column=self.summary_table.sort_column,  # type: ignore[arg-type]
             summary_sort_descending=self.summary_table.sort_descending,
             summary_group_dimensions=[
