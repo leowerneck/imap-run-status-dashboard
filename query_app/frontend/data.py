@@ -33,6 +33,7 @@ from partition_classifier import (
 )
 
 from query_app.event_identity import make_attempt_id, make_event_id, make_run_event_id
+from query_app.dagster_client import asset_state_batch_size, create_dagster_client
 
 from .partition_time import partition_overlaps_window
 
@@ -332,7 +333,7 @@ class DagsterAssetsDataSource:
 
     @staticmethod
     def _client() -> DagsterGraphQLClient:
-        return DagsterGraphQLClient(url=graphql_url(), headers=client_headers())
+        return create_dagster_client(url=graphql_url(), headers=client_headers())
 
 
 def _overlapping_asset_partition_keys(
@@ -531,6 +532,7 @@ def _reconcile_native_statuses(
     native_by_asset = get_native_partition_categories_batch(
         client,
         {asset_path for asset_path, _partition in target_keys},
+        batch_size=asset_state_batch_size(),
     )
     for asset_path, native in native_by_asset.items():
         status_by_partition = {

@@ -28,6 +28,16 @@ uv run python -m query_app.frontend.nicegui_app
 
 NiceGUI prints the local dashboard URL when the server is ready.
 
+Dagster requests use production-friendly defaults: a 30-second timeout, up to
+two total attempts for timed-out requests, and native-status batches of 100 assets.
+Override them when needed:
+
+```console
+export DAGSTER_GRAPHQL_TIMEOUT_SECONDS=30
+export DAGSTER_GRAPHQL_MAX_ATTEMPTS=2
+export DAGSTER_ASSET_STATE_BATCH_SIZE=100
+```
+
 ## Raw partition classification
 
 [`classify.py`](classify.py) provides a command-line view of the underlying

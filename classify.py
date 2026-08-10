@@ -2,9 +2,9 @@
 
 import argparse
 
-from dagster_graphql_client import DagsterGraphQLClient
 from demo_api import client_headers, graphql_url
 from partition_classifier import PartitionCategory, classify_asset_partitions
+from query_app.dagster_client import create_dagster_client
 
 
 def main() -> None:
@@ -18,7 +18,9 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    with DagsterGraphQLClient(url=graphql_url(), headers=client_headers()) as client:
+    with create_dagster_client(
+        url=graphql_url(), headers=client_headers()
+    ) as client:
         categories = classify_asset_partitions(client, args.asset_key)
 
     print(f"asset: {' / '.join(categories.asset_key)}")
