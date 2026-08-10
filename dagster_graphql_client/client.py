@@ -8,8 +8,9 @@ from .asset_records import AssetRecords
 from .asset_status import AssetStatus
 from .base_client import BaseClient
 from .base_model import UNSET, UnsetType
-from .failed_partition_runs import FailedPartitionRuns
 from .input_types import AssetKeyInput
+from .partition_run_events import PartitionRunEvents
+from .partition_runs import PartitionRuns
 from .recent_asset_activity import RecentAssetActivity
 from .recent_failed_runs import RecentFailedRuns
 from .run_asset_activity import RunAssetActivity
@@ -324,17 +325,113 @@ class DagsterGraphQLClient(BaseClient):
         data = self.get_data(response)
         return AssetStatus.model_validate(data)
 
-    def failed_partition_runs(
+    def partition_run_events(
+        self,
+        event_limit: int,
+        run_ids: Union[Optional[list[str]], UnsetType] = UNSET,
+        **kwargs: Any,
+    ) -> PartitionRunEvents:
+        query = gql("""
+            query PartitionRunEvents($runIds: [String!], $eventLimit: Int!) {
+              runsOrError(filter: {runIds: $runIds}) {
+                __typename
+                ... on Runs {
+                  results {
+                    runId
+                    eventConnection(limit: $eventLimit) {
+                      events {
+                        __typename
+                        ... on MaterializationEvent {
+                          runId
+                          stepKey
+                          timestamp
+                          partition
+                          assetKey {
+                            path
+                          }
+                        }
+                        ... on FailedToMaterializeEvent {
+                          runId
+                          stepKey
+                          timestamp
+                          partition
+                          assetKey {
+                            path
+                          }
+                          materializationFailureType
+                          materializationFailureReason
+                          metadataEntries {
+                            __typename
+                            label
+                            ... on TextMetadataEntry {
+                              text
+                            }
+                          }
+                        }
+                        ... on ObservationEvent {
+                          runId
+                          stepKey
+                          timestamp
+                          partition
+                          assetKey {
+                            path
+                          }
+                          metadataEntries {
+                            __typename
+                            label
+                            ... on TextMetadataEntry {
+                              text
+                            }
+                          }
+                        }
+                        ... on AssetMaterializationPlannedEvent {
+                          timestamp
+                          assetKey {
+                            path
+                          }
+                        }
+                        ... on RunFailureEvent {
+                          runId
+                          stepKey
+                          timestamp
+                        }
+                      }
+                      cursor
+                      hasMore
+                    }
+                  }
+                }
+                ... on InvalidPipelineRunsFilterError {
+                  message
+                }
+                ... on PythonError {
+                  message
+                  stack
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {"runIds": run_ids, "eventLimit": event_limit}
+        response = self.execute(
+            query=query,
+            operation_name="PartitionRunEvents",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return PartitionRunEvents.model_validate(data)
+
+    def partition_runs(
         self,
         partition: str,
         limit: int,
         cursor: Union[Optional[str], UnsetType] = UNSET,
         **kwargs: Any,
-    ) -> FailedPartitionRuns:
+    ) -> PartitionRuns:
         query = gql("""
-            query FailedPartitionRuns($partition: String!, $cursor: String, $limit: Int!) {
+            query PartitionRuns($partition: String!, $cursor: String, $limit: Int!) {
               runsOrError(
-                filter: {tags: [{key: "dagster/partition", value: $partition}], statuses: [FAILURE]}
+                filter: {tags: [{key: "dagster/partition", value: $partition}]}
                 cursor: $cursor
                 limit: $limit
               ) {
@@ -342,6 +439,7 @@ class DagsterGraphQLClient(BaseClient):
                 ... on Runs {
                   results {
                     runId
+                    status
                     updateTime
                     assetSelection {
                       path
@@ -364,13 +462,10 @@ class DagsterGraphQLClient(BaseClient):
             "limit": limit,
         }
         response = self.execute(
-            query=query,
-            operation_name="FailedPartitionRuns",
-            variables=variables,
-            **kwargs,
+            query=query, operation_name="PartitionRuns", variables=variables, **kwargs
         )
         data = self.get_data(response)
-        return FailedPartitionRuns.model_validate(data)
+        return PartitionRuns.model_validate(data)
 
     def recent_asset_activity(
         self,

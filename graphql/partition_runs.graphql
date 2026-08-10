@@ -1,13 +1,6 @@
-query FailedPartitionRuns(
-  $partition: String!
-  $cursor: String
-  $limit: Int!
-) {
+query PartitionRuns($partition: String!, $cursor: String, $limit: Int!) {
   runsOrError(
-    filter: {
-      tags: [{key: "dagster/partition", value: $partition}]
-      statuses: [FAILURE]
-    }
+    filter: {tags: [{key: "dagster/partition", value: $partition}]}
     cursor: $cursor
     limit: $limit
   ) {
@@ -15,6 +8,7 @@ query FailedPartitionRuns(
     ... on Runs {
       results {
         runId
+        status
         updateTime
         assetSelection {
           path

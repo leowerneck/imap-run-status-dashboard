@@ -12,22 +12,24 @@ from dagster_graphql_client.enums import (
     AssetMaterializationFailureType,
     RunStatus,
 )
-from dagster_graphql_client.failed_partition_runs import (
-    FailedPartitionRunsRunsOrErrorRuns as FailedPartitionRuns,
+from dagster_graphql_client.partition_runs import (
+    PartitionRunsRunsOrErrorRuns as PartitionRuns,
+)
+from dagster_graphql_client.partition_run_events import (
+    PartitionRunEventsRunsOrErrorRuns as PartitionRunEvents,
+    PartitionRunEventsRunsOrErrorRunsResultsEventConnectionEventsRunFailureEvent as BatchRunFailureEvent,
 )
 from dagster_graphql_client.recent_asset_activity import (
     RecentAssetActivityRunsOrErrorRuns as RecentRuns,
 )
 from dagster_graphql_client.run_asset_activity import (
     RunAssetActivityRunOrErrorRun as ActivityRun,
-    RunAssetActivityRunOrErrorRunEventConnectionEventsAssetMaterializationPlannedEvent as PlannedEvent,
     RunAssetActivityRunOrErrorRunEventConnectionEventsRunFailureEvent as RunFailureEvent,
 )
 from demo_api import client_headers, dagster_ui_url, graphql_url
 from partition_classifier import (
     PartitionCategory,
     get_native_partition_categories_batch,
-    get_partition_failure_details,
 )
 
 from query_app.event_identity import make_attempt_id, make_event_id, make_run_event_id
@@ -39,7 +41,6 @@ logger = logging.getLogger("uvicorn.error.query_app.data")
 
 RUN_PAGE_SIZE = 100
 EVENT_PAGE_SIZE = 1_000
-RESOLUTION_EVENT_PAGE_SIZE = 100
 ACTIVE_RUN_STATUSES = {
     RunStatus.QUEUED,
     RunStatus.NOT_STARTED,
@@ -287,16 +288,12 @@ class DagsterAssetsDataSource:
             elif overlapping_keys:
                 _reconcile_native_statuses(client, latest, keys=overlapping_keys)
             if overlapping_keys:
-                _reconcile_partition_events(
+                _reconcile_partition_runs(
                     client,
                     latest,
                     overlapping_keys,
-                    dagster_source=dagster_source,
-                )
-                _reconcile_run_failures(
-                    client,
-                    latest,
-                    overlapping_keys,
+                    window_start=since,
+                    window_end=until,
                     dagster_source=dagster_source,
                 )
             reconcile_elapsed = perf_counter() - reconcile_started
@@ -569,276 +566,189 @@ def _reconcile_native_statuses(
             )
 
 
-def _reconcile_partition_events(
+def _reconcile_partition_runs(
     client: DagsterGraphQLClient,
     rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
     keys: set[tuple[tuple[str, ...], str]],
     *,
+    window_start: float,
+    window_end: float,
     dagster_source: str,
 ) -> None:
-    """Resolve backing failure/skip events for overlapping partition statuses."""
-    for asset_path in {asset_path for asset_path, _partition in keys}:
-        candidates = [
-            partition
-            for (row_asset_path, partition), row in rows.items()
-            if (row_asset_path, partition) in keys
-            and row_asset_path == asset_path
-            and row.status
-            in {PartitionCategory.NOT_RUN.value, PartitionCategory.FAILED.value}
-        ]
-        for partition, detail in get_partition_failure_details(
-            client, asset_path, candidates
-        ).items():
-            key = (asset_path, partition)
-            existing = rows[key]
-            if existing.status == PartitionCategory.NOT_RUN.value and not detail.skipped:
-                continue
-            if existing.status == PartitionCategory.FAILED.value and detail.skipped:
-                continue
-            metadata = dict(detail.metadata)
-            attempt_id = make_attempt_id(
-                dagster_source=dagster_source,
-                run_id=detail.run_id,
-                asset_path=asset_path,
-                partition=partition,
-            )
-            rows[key] = _ActivityRow(
-                asset_path=asset_path,
-                partition=partition,
-                timestamp=_format_dagster_timestamp(detail.timestamp),
-                sort_timestamp=_dagster_timestamp_sort_key(detail.timestamp),
-                status=(
-                    PartitionCategory.SKIPPED.value
-                    if detail.skipped
-                    else PartitionCategory.FAILED.value
-                ),
-                attempt_id=attempt_id,
-                event_id=make_event_id(
-                    attempt_id=attempt_id,
-                    event_type=detail.event_type,
-                    timestamp=detail.timestamp,
-                    step_key=detail.step_key,
-                ),
-                run_id=detail.run_id,
-                event_type=detail.event_type,
-                event_scope="asset",
-                step_key=detail.step_key,
-                updated_in_window=existing.updated_in_window,
-                skip_reason=detail.reason if detail.skipped else "",
-                missing_files=(
-                    metadata.get("missing_files", "") if detail.skipped else ""
-                ),
-            )
+    """Resolve skipped and failed rows once per unique partition name."""
+    target_keys = {
+        key
+        for key in keys
+        if rows[key].status
+        in {PartitionCategory.NOT_RUN.value, PartitionCategory.FAILED.value}
+    }
+    targets_by_partition: dict[str, set[tuple[tuple[str, ...], str]]] = {}
+    for key in target_keys:
+        targets_by_partition.setdefault(key[1], set()).add(key)
 
-
-def _reconcile_run_failures(
-    client: DagsterGraphQLClient,
-    rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
-    keys: set[tuple[tuple[str, ...], str]],
-    *,
-    dagster_source: str,
-) -> None:
-    """Resolve aggregate failures through planned attempts and run failures."""
-    failure_cache: dict[str, RunFailureEvent | None] = {}
-    partition_run_cache: dict[str, dict[tuple[str, ...], str]] = {}
-    for asset_path in {asset_path for asset_path, _partition in keys}:
-        candidates = [
-            partition
-            for (row_asset_path, partition), row in rows.items()
-            if (row_asset_path, partition) in keys
-            and row_asset_path == asset_path
-            and row.status == PartitionCategory.FAILED.value
-            and row.event_id is None
-        ]
-        resolved: dict[str, str] = {}
-        for partition in candidates:
-            run_id = rows[(asset_path, partition)].run_id
-            if run_id is None:
-                if partition not in partition_run_cache:
-                    target_paths = {
-                        candidate_asset_path
-                        for (candidate_asset_path, candidate_partition), candidate_row
-                        in rows.items()
-                        if (candidate_asset_path, candidate_partition) in keys
-                        and candidate_partition == partition
-                        and candidate_row.status == PartitionCategory.FAILED.value
-                        and candidate_row.event_id is None
-                        and candidate_row.run_id is None
-                    }
-                    partition_run_cache[partition] = _failed_run_ids_by_asset(
-                        client,
+    for partition, unresolved in targets_by_partition.items():
+        cursor: str | None = None
+        while unresolved:
+            result = client.partition_runs(
+                partition=partition,
+                cursor=cursor,
+                limit=RUN_PAGE_SIZE,
+            ).runs_or_error
+            if not isinstance(result, PartitionRuns):
+                raise RuntimeError(result.message)
+            events_by_run = _load_run_events_batch(
+                client,
+                [run_record.run_id for run_record in result.results],
+            )
+            for run_record in result.results:
+                events = events_by_run.get(run_record.run_id, [])
+                terminal_keys: set[tuple[tuple[str, ...], str]] = set()
+                for event in events:
+                    activity = _activity_from_event(
+                        event,
                         partition,
-                        target_paths,
-                        failure_cache,
+                        window_start=window_start,
+                        window_end=window_end,
+                        dagster_source=dagster_source,
                     )
-                run_id = partition_run_cache[partition].get(asset_path)
-            if run_id is not None:
-                resolved[partition] = run_id
-        for partition in set(candidates) - resolved.keys():
-            key = (asset_path, partition)
-            rows[key] = replace(
-                rows[key],
-                status=PartitionCategory.NOT_FOUND.value,
-            )
-        for partition, resolved_run_id in resolved.items():
-            failure = failure_cache.get(resolved_run_id)
-            if resolved_run_id not in failure_cache:
-                failure = _latest_run_failure_event(client, resolved_run_id)
-                failure_cache[resolved_run_id] = failure
-            attempt_id = make_attempt_id(
-                dagster_source=dagster_source,
-                run_id=resolved_run_id,
-                asset_path=asset_path,
-                partition=partition,
-            )
-            key = (asset_path, partition)
-            existing = rows[key]
-            if failure is None:
-                rows[key] = _ActivityRow(
-                    asset_path=existing.asset_path,
-                    partition=existing.partition,
-                    timestamp=existing.timestamp,
-                    sort_timestamp=existing.sort_timestamp,
-                    status=existing.status,
-                    attempt_id=attempt_id,
-                    run_id=resolved_run_id,
-                    updated_in_window=existing.updated_in_window,
+                    if activity is None:
+                        continue
+                    key = (activity.asset_path, activity.partition)
+                    if key not in unresolved:
+                        continue
+                    terminal_keys.add(key)
+                    _keep_latest(rows, activity, frozenset({activity.asset_path}))
+
+                if run_record.status is RunStatus.FAILURE:
+                    planned_paths = {
+                        tuple(event.asset_key.path)
+                        for event in events
+                        if getattr(event, "typename__", "")
+                        == "AssetMaterializationPlannedEvent"
+                        and event.asset_key is not None
+                    }
+                    selected_paths = {
+                        tuple(selection.path)
+                        for selection in run_record.asset_selection or []
+                    }
+                    failure = _latest_failure_in_events(events)
+                    for asset_path in planned_paths | selected_paths:
+                        key = (asset_path, partition)
+                        if key not in unresolved or key in terminal_keys:
+                            continue
+                        updated = run_record.update_time or window_start
+                        attempt_id = make_attempt_id(
+                            dagster_source=dagster_source,
+                            run_id=run_record.run_id,
+                            asset_path=asset_path,
+                            partition=partition,
+                        )
+                        rows[key] = _ActivityRow(
+                            asset_path=asset_path,
+                            partition=partition,
+                            timestamp=(
+                                _format_dagster_timestamp(failure.timestamp)
+                                if failure is not None
+                                else _format_unix_seconds(updated)
+                            ),
+                            sort_timestamp=(
+                                _dagster_timestamp_sort_key(failure.timestamp)
+                                if failure is not None
+                                else updated
+                            ),
+                            status=PartitionCategory.FAILED.value,
+                            attempt_id=attempt_id,
+                            event_id=(
+                                make_run_event_id(
+                                    dagster_source=dagster_source,
+                                    run_id=run_record.run_id,
+                                    event_type=failure.typename__,
+                                    timestamp=failure.timestamp,
+                                    step_key=failure.step_key,
+                                )
+                                if failure is not None
+                                else None
+                            ),
+                            run_id=run_record.run_id,
+                            event_type=(failure.typename__ if failure else None),
+                            event_scope=("run" if failure else None),
+                            step_key=(failure.step_key if failure else None),
+                            updated_in_window=window_start <= updated <= window_end,
+                        )
+
+                unresolved.difference_update(
+                    {
+                    key
+                    for key in unresolved
+                    if rows[key].event_id is not None
+                    or rows[key].attempt_id is not None
+                    }
                 )
-                continue
-            rows[key] = _ActivityRow(
-                asset_path=existing.asset_path,
-                partition=existing.partition,
-                timestamp=_format_dagster_timestamp(failure.timestamp),
-                sort_timestamp=_dagster_timestamp_sort_key(failure.timestamp),
-                status=existing.status,
-                attempt_id=attempt_id,
-                event_id=make_run_event_id(
-                    dagster_source=dagster_source,
-                    run_id=failure.run_id,
-                    event_type=failure.typename__,
-                    timestamp=failure.timestamp,
-                    step_key=failure.step_key,
-                ),
-                run_id=failure.run_id,
-                event_type=failure.typename__,
-                event_scope="run",
-                step_key=failure.step_key,
-                updated_in_window=existing.updated_in_window,
-            )
+                if not unresolved:
+                    break
 
-
-def _failed_run_ids_by_asset(
-    client: DagsterGraphQLClient,
-    partition: str,
-    target_paths: set[tuple[str, ...]],
-    failure_cache: dict[str, RunFailureEvent | None],
-) -> dict[tuple[str, ...], str]:
-    """Find the latest failed run selecting each asset for one partition."""
-    latest: dict[tuple[str, ...], tuple[float, str]] = {}
-    cursor: str | None = None
-    while True:
-        result = client.failed_partition_runs(
-            partition=partition,
-            cursor=cursor,
-            limit=RUN_PAGE_SIZE,
-        ).runs_or_error
-        if not isinstance(result, FailedPartitionRuns):
-            raise RuntimeError(result.message)
-        for run_record in result.results:
-            selected_paths = {
-                tuple(selection.path)
-                for selection in run_record.asset_selection or []
-            }
-            unresolved_paths = target_paths - latest.keys()
-            if not unresolved_paths <= selected_paths:
-                planned_paths, failure = _run_resolution_details(
-                    client, run_record.run_id
-                )
-                failure_cache[run_record.run_id] = failure
-            else:
-                planned_paths = set()
-            update_time = run_record.update_time or float("-inf")
-            for path in (selected_paths | planned_paths) & target_paths:
-                existing = latest.get(path)
-                if existing is None or update_time > existing[0]:
-                    latest[path] = (update_time, run_record.run_id)
-            if target_paths <= latest.keys():
-                return {
-                    path: run_id for path, (_updated, run_id) in latest.items()
-                }
-
-        next_cursor = result.results[-1].run_id if result.results else None
-        if (
-            len(result.results) < RUN_PAGE_SIZE
-            or not next_cursor
-            or next_cursor == cursor
-        ):
-            break
-        cursor = next_cursor
-    return {path: run_id for path, (_update_time, run_id) in latest.items()}
-
-
-def _run_resolution_details(
-    client: DagsterGraphQLClient,
-    run_id: str,
-) -> tuple[set[tuple[str, ...]], RunFailureEvent | None]:
-    paths: set[tuple[str, ...]] = set()
-    latest_failure: RunFailureEvent | None = None
-    cursor: str | None = None
-    while True:
-        result = client.run_asset_activity(
-            run_id=run_id,
-            cursor=cursor,
-            limit=RESOLUTION_EVENT_PAGE_SIZE,
-        ).run_or_error
-        if not isinstance(result, ActivityRun):
-            raise RuntimeError(result.message)
-        connection = result.event_connection
-        paths.update(
-            tuple(event.asset_key.path)
-            for event in connection.events
-            if isinstance(event, PlannedEvent) and event.asset_key is not None
-        )
-        for event in connection.events:
-            if isinstance(event, RunFailureEvent) and (
-                latest_failure is None
-                or _dagster_timestamp_sort_key(event.timestamp)
-                > _dagster_timestamp_sort_key(latest_failure.timestamp)
+            next_cursor = result.results[-1].run_id if result.results else None
+            if (
+                not unresolved
+                or len(result.results) < RUN_PAGE_SIZE
+                or not next_cursor
+                or next_cursor == cursor
             ):
-                latest_failure = event
-        next_cursor = connection.cursor
-        if not connection.has_more or not next_cursor or next_cursor == cursor:
-            return paths, latest_failure
-        cursor = next_cursor
+                break
+            cursor = next_cursor
+
+    for key in target_keys:
+        if rows[key].status == PartitionCategory.FAILED.value and rows[key].run_id is None:
+            rows[key] = replace(rows[key], status=PartitionCategory.NOT_FOUND.value)
 
 
-def _latest_run_failure_event(
-    client: DagsterGraphQLClient, run_id: str
-) -> RunFailureEvent | None:
-    latest: RunFailureEvent | None = None
-    cursor: str | None = None
-    while True:
-        result = client.run_asset_activity(
-            run_id=run_id,
-            cursor=cursor,
-            limit=EVENT_PAGE_SIZE,
-        ).run_or_error
-        if not isinstance(result, ActivityRun):
-            raise RuntimeError(result.message)
-        connection = result.event_connection
-        for event in connection.events:
-            if isinstance(event, RunFailureEvent) and (
-                latest is None
-                or _dagster_timestamp_sort_key(event.timestamp)
-                > _dagster_timestamp_sort_key(latest.timestamp)
-            ):
-                latest = event
-        next_cursor = connection.cursor
-        if not connection.has_more or not next_cursor or next_cursor == cursor:
-            return latest
-        cursor = next_cursor
+def _load_run_events_batch(
+    client: DagsterGraphQLClient,
+    run_ids: list[str],
+) -> dict[str, list[object]]:
+    if not run_ids:
+        return {}
+    result = client.partition_run_events(
+        run_ids=run_ids,
+        event_limit=EVENT_PAGE_SIZE,
+    ).runs_or_error
+    if not isinstance(result, PartitionRunEvents):
+        raise RuntimeError(result.message)
+    events_by_run: dict[str, list[object]] = {}
+    for run_record in result.results:
+        connection = run_record.event_connection
+        events: list[object] = list(connection.events)
+        cursor = connection.cursor
+        while connection.has_more and cursor:
+            continuation = client.run_asset_activity(
+                run_id=run_record.run_id,
+                cursor=cursor,
+                limit=EVENT_PAGE_SIZE,
+            ).run_or_error
+            if not isinstance(continuation, ActivityRun):
+                raise RuntimeError(continuation.message)
+            connection = continuation.event_connection
+            events.extend(connection.events)
+            if connection.cursor == cursor:
+                break
+            cursor = connection.cursor
+        events_by_run[run_record.run_id] = events
+    return events_by_run
 
 
+def _latest_failure_in_events(
+    events: list[object],
+) -> RunFailureEvent | BatchRunFailureEvent | None:
+    failures = [
+        event
+        for event in events
+        if isinstance(event, (RunFailureEvent, BatchRunFailureEvent))
+    ]
+    return max(
+        failures,
+        key=lambda event: _dagster_timestamp_sort_key(event.timestamp),
+        default=None,
+    )
 def _dagster_timestamp_sort_key(value: str) -> float:
     try:
         return float(value) / 1_000
