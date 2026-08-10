@@ -27,7 +27,6 @@ class AssetPartitionHistoryAssetOrErrorAssetAssetEventHistory(BaseModel):
                 "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEvent",
                 "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsMaterializationEvent",
                 "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEvent",
-                "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsAssetMaterializationPlannedEvent",
             ],
             Field(discriminator="typename__"),
         ]
@@ -119,17 +118,6 @@ class AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationE
             Field(discriminator="typename__"),
         ]
     ] = Field(alias="metadataEntries")
-
-
-class AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsAssetMaterializationPlannedEvent(
-    BaseModel
-):
-    typename__: Literal["AssetMaterializationPlannedEvent"] = Field(
-        alias="__typename"
-    )
-    run_id: str = Field(alias="runId")
-    step_key: Optional[str] = Field(alias="stepKey")
-    timestamp: str
 
 
 class AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesMetadataEntry(

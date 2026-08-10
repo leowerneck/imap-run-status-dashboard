@@ -12,7 +12,6 @@ query AssetPartitionHistory(
         eventTypeSelectors: [
           FAILED_TO_MATERIALIZE
           OBSERVATION
-          ASSET_MATERIALIZATION_PLANNED
         ]
         cursor: $cursor
         limit: $limit
@@ -46,11 +45,6 @@ query AssetPartitionHistory(
                 text
               }
             }
-          }
-          ... on AssetMaterializationPlannedEvent {
-            runId
-            stepKey
-            timestamp
           }
         }
         cursor

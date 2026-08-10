@@ -55,7 +55,7 @@ class DagsterGraphQLClient(BaseClient):
                 ... on Asset {
                   assetEventHistory(
                     partitions: $partitions
-                    eventTypeSelectors: [FAILED_TO_MATERIALIZE, OBSERVATION, ASSET_MATERIALIZATION_PLANNED]
+                    eventTypeSelectors: [FAILED_TO_MATERIALIZE, OBSERVATION]
                     cursor: $cursor
                     limit: $limit
                   ) {
@@ -88,11 +88,6 @@ class DagsterGraphQLClient(BaseClient):
                             text
                           }
                         }
-                      }
-                      ... on AssetMaterializationPlannedEvent {
-                        runId
-                        stepKey
-                        timestamp
                       }
                     }
                     cursor
@@ -266,7 +261,11 @@ class DagsterGraphQLClient(BaseClient):
     ) -> RecentAssetActivity:
         query = gql("""
             query RecentAssetActivity($since: Float!, $until: Float!, $cursor: String, $limit: Int!, $eventLimit: Int!) {
-              runsOrError(filter: {updatedAfter: $since, updatedBefore: $until}, cursor: $cursor, limit: $limit) {
+              runsOrError(
+                filter: {updatedAfter: $since, updatedBefore: $until}
+                cursor: $cursor
+                limit: $limit
+              ) {
                 __typename
                 ... on Runs {
                   results {

@@ -22,7 +22,6 @@ from dagster_graphql_client.run_asset_activity import (
 from demo_api import client_headers, dagster_ui_url, graphql_url
 from partition_classifier import (
     PartitionCategory,
-    get_latest_planned_partition_attempts,
     get_native_partition_categories,
     get_partition_failure_details,
 )
@@ -633,23 +632,26 @@ def _reconcile_run_failures(
             and row.status == PartitionCategory.FAILED.value
             and row.event_id is None
         ]
-        planned = get_latest_planned_partition_attempts(
-            client, asset_path, candidates
-        )
-        for partition in set(candidates) - planned.keys():
+        resolved = {
+            partition: rows[(asset_path, partition)].run_id
+            for partition in candidates
+            if rows[(asset_path, partition)].run_id is not None
+        }
+        for partition in set(candidates) - resolved.keys():
             key = (asset_path, partition)
             rows[key] = replace(
                 rows[key],
                 status=PartitionCategory.NOT_FOUND.value,
             )
-        for partition, attempt in planned.items():
-            failure = failure_cache.get(attempt.run_id)
-            if attempt.run_id not in failure_cache:
-                failure = _latest_run_failure_event(client, attempt.run_id)
-                failure_cache[attempt.run_id] = failure
+        for partition, resolved_run_id in resolved.items():
+            assert resolved_run_id is not None
+            failure = failure_cache.get(resolved_run_id)
+            if resolved_run_id not in failure_cache:
+                failure = _latest_run_failure_event(client, resolved_run_id)
+                failure_cache[resolved_run_id] = failure
             attempt_id = make_attempt_id(
                 dagster_source=dagster_source,
-                run_id=attempt.run_id,
+                run_id=resolved_run_id,
                 asset_path=asset_path,
                 partition=partition,
             )
@@ -663,7 +665,7 @@ def _reconcile_run_failures(
                     sort_timestamp=existing.sort_timestamp,
                     status=existing.status,
                     attempt_id=attempt_id,
-                    run_id=attempt.run_id,
+                    run_id=resolved_run_id,
                     updated_in_window=existing.updated_in_window,
                 )
                 continue
