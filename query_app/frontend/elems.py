@@ -16,6 +16,8 @@ from nicegui.elements.table import Table
 from pydantic import ValidationError
 
 from query_app.metadata_store import AttemptMetadataStore
+from query_app.models import AppSettingsState, ColumnFilterSettings
+from query_app.settings_store import AppSettingsStore
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
 from .filtering import (
@@ -75,10 +77,16 @@ class StatusFilterCard(UIElem):
     )
     INACTIVE_CLASSES = "border-slate-200 bg-white text-slate-400 opacity-50"
 
-    def __init__(self, status: str, on_toggle: Callable[[str], None]) -> None:
+    def __init__(
+        self,
+        status: str,
+        on_toggle: Callable[[str], None],
+        *,
+        active: bool,
+    ) -> None:
         self.status = status
         self.on_toggle = on_toggle
-        self.active = status != "not-run"
+        self.active = active
         self.count_label: Label
 
     def render(self) -> None:
@@ -115,15 +123,22 @@ class StatusSummary(UIElem):
         "not-found",
     )
 
-    def __init__(self, on_change: Callable[[set[str]], None]) -> None:
+    def __init__(
+        self,
+        on_change: Callable[[set[str]], None],
+        visible_statuses: set[str],
+    ) -> None:
         self.on_change = on_change
+        self.visible_statuses = visible_statuses
         self.cards: dict[str, StatusFilterCard] = {}
 
     def render(self) -> None:
         with ui.row().classes("w-full gap-3 flex-wrap"):
             for status in self.STATUSES:
                 self.cards[status] = StatusFilterCard(
-                    status, self._status_toggled
+                    status,
+                    self._status_toggled,
+                    active=status in self.visible_statuses,
                 ).build()
 
     def update(
@@ -333,10 +348,10 @@ class AssetsStatusTable(UIElem):
         self,
         *,
         on_metadata_change: Callable[..., object],
-        on_filter_change: Callable[[], None],
+        on_settings_change: Callable[[], None],
     ) -> None:
         self.on_metadata_change = on_metadata_change
-        self.on_filter_change = on_filter_change
+        self.on_settings_change = on_settings_change
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
         self.show_unpartitioned_assets = False
@@ -459,7 +474,7 @@ class AssetsStatusTable(UIElem):
                 :disable="!props.row.attempt_id"
                 class="metadata-input"
                 dense borderless
-                placeholder="Add tags"
+                placeholder="Add a tag"
                 @change="$parent.$emit('metadata-change', {
                   row_id: props.row.row_id,
                   attempt_id: props.row.attempt_id,
@@ -510,7 +525,7 @@ class AssetsStatusTable(UIElem):
                     row["notes"] = value
                 break
         self._apply_filters()
-        self.on_filter_change()
+        self.on_settings_change()
 
     def refresh(self) -> None:
         """Restore rendered values from the current row models."""
@@ -609,13 +624,13 @@ class AssetsStatusTable(UIElem):
         self.column_filters[column] = (mode, value)
         self._refresh_column_metadata()
         self._apply_filters()
-        self.on_filter_change()
+        self.on_settings_change()
 
     def _clear_column_filter(self, column: str) -> None:
         self.column_filters.pop(column, None)
         self._refresh_column_metadata()
         self._apply_filters()
-        self.on_filter_change()
+        self.on_settings_change()
 
     def _set_sort(self, column: str, descending: bool) -> None:
         self.sort_column = column
@@ -626,6 +641,28 @@ class AssetsStatusTable(UIElem):
         self.table.pagination = pagination
         self._refresh_column_metadata()
         self.table.update()
+        self.on_settings_change()
+
+    def restore_settings(self, settings: AppSettingsState) -> None:
+        self.visible_statuses = set(settings.visible_statuses)
+        self.show_unpartitioned_assets = settings.show_unpartitioned_assets
+        self.timestamp_filtering = TimestampFiltering(settings.timestamp_filtering)
+        self.column_filters = {
+            column: (
+                item.mode,
+                tuple(item.value) if isinstance(item.value, list) else item.value,
+            )
+            for column, item in settings.column_filters.items()
+            if any(definition["name"] == column for definition in self.COLUMNS)
+        }
+        self.sort_column = settings.sort_column
+        self.sort_descending = settings.sort_descending
+        pagination = dict(self.table.pagination)
+        pagination["sortBy"] = self.sort_column or None
+        pagination["descending"] = self.sort_descending
+        self.table.pagination = pagination
+        self._refresh_column_metadata()
+        self._apply_filters()
 
     def _refresh_column_metadata(self) -> None:
         for column in self.columns:
@@ -743,12 +780,14 @@ class AssetToolbar(UIElem):
         on_timestamp_filtering_change: Callable[..., object],
         on_unpartitioned_asset_change: Callable[..., object],
         on_refresh: Callable[..., object],
+        settings: AppSettingsState,
     ) -> None:
         self.on_start_change = on_start_change
         self.on_end_change = on_end_change
         self.on_timestamp_filtering_change = on_timestamp_filtering_change
         self.on_unpartitioned_asset_change = on_unpartitioned_asset_change
         self.on_refresh = on_refresh
+        self.settings = settings
         self.start_select: Select
         self.end_select: Select
         self.timestamp_filtering_select: Select
@@ -769,7 +808,7 @@ class AssetToolbar(UIElem):
                         "custom_days": "Custom days before…",
                         "custom_date": "Custom start date…",
                     },
-                    value="days_3",
+                    value=self.settings.start_mode,
                     label="Start timestamp",
                     on_change=self.on_start_change,
                 )
@@ -782,7 +821,7 @@ class AssetToolbar(UIElem):
                         "now": "Now",
                         "custom": "Custom end date…",
                     },
-                    value="now",
+                    value=self.settings.end_mode,
                     label="End timestamp",
                     on_change=self.on_end_change,
                 )
@@ -800,7 +839,7 @@ class AssetToolbar(UIElem):
                             "Partition in range only"
                         ),
                     },
-                    value=TimestampFiltering.ACTIVE_ONLY.value,
+                    value=self.settings.timestamp_filtering,
                     label="Timestamp filtering",
                     on_change=self.on_timestamp_filtering_change,
                 )
@@ -810,7 +849,9 @@ class AssetToolbar(UIElem):
             self.unpartitioned_asset_select = (
                 ui.select(
                     options={"hide": "Hide", "show": "Show"},
-                    value="hide",
+                    value=(
+                        "show" if self.settings.show_unpartitioned_assets else "hide"
+                    ),
                     label="Assets without partitions",
                     on_change=self.on_unpartitioned_asset_change,
                 )
@@ -840,15 +881,21 @@ class AssetsStatusView(UIElem):
         self,
         data_source: DagsterAssetsDataSource | None = None,
         metadata_store: AttemptMetadataStore | None = None,
+        settings_store: AppSettingsStore | None = None,
     ) -> None:
         self.data_source = data_source or DagsterAssetsDataSource()
         self.metadata_store = metadata_store or AttemptMetadataStore()
+        self.settings_store = settings_store or AppSettingsStore()
+        self.settings = self.settings_store.load()
         self.assets: list[AssetOption] = []
-        self.start_mode = "days_3"
-        self.end_mode = "now"
-        self.custom_days_before = 3.0
-        self.custom_start = datetime.now(UTC) - timedelta(days=3)
-        self.timestamp_filtering = TimestampFiltering.ACTIVE_ONLY
+        self.start_mode = self.settings.start_mode
+        self.end_mode = self.settings.end_mode
+        self.custom_days_before = self.settings.custom_days_before
+        self.custom_start = self.settings.custom_start
+        self.custom_end = self.settings.custom_end
+        self.timestamp_filtering = TimestampFiltering(
+            self.settings.timestamp_filtering
+        )
         self.toolbar: AssetToolbar
         self.summary: StatusSummary
         self.table: AssetsStatusTable
@@ -863,15 +910,18 @@ class AssetsStatusView(UIElem):
                 on_timestamp_filtering_change=self._on_timestamp_filtering_change,
                 on_unpartitioned_asset_change=self._on_unpartitioned_asset_change,
                 on_refresh=self._refresh,
+                settings=self.settings,
             ).build()
             self.loading_label = ui.label().classes("text-sm text-slate-500")
             self.summary = StatusSummary(
-                on_change=self._on_status_filter_change
+                on_change=self._on_status_filter_change,
+                visible_statuses=set(self.settings.visible_statuses),
             ).build()
             self.table = AssetsStatusTable(
                 on_metadata_change=self._on_metadata_change,
-                on_filter_change=self._update_summary,
+                on_settings_change=self._on_table_settings_change,
             ).build()
+            self.table.restore_settings(self.settings)
             self.start_dialog = DateTimePickerDialog(
                 title="Custom start date",
                 on_apply=self._set_custom_start,
@@ -921,6 +971,7 @@ class AssetsStatusView(UIElem):
         if not value.startswith("days_"):
             return
         self.start_mode = value
+        self._schedule_settings_save()
         await self._load_all_assets()
 
     async def _on_end_change(self, event: object) -> None:
@@ -931,6 +982,7 @@ class AssetsStatusView(UIElem):
         if value != "now":
             return
         self.end_mode = value
+        self._schedule_settings_save()
         await self._load_all_assets()
 
     async def _on_timestamp_filtering_change(self, event: object) -> None:
@@ -939,22 +991,62 @@ class AssetsStatusView(UIElem):
             return
         self.timestamp_filtering = TimestampFiltering(str(value))
         self.table.set_timestamp_filtering(self.timestamp_filtering)
+        self._schedule_settings_save()
         await self._load_all_assets()
 
     def _on_status_filter_change(self, statuses: set[str]) -> None:
         self.table.set_visible_statuses(statuses)
+        self._schedule_settings_save()
 
     def _on_unpartitioned_asset_change(self, event: object) -> None:
         self.table.set_show_unpartitioned_assets(
             getattr(event, "value", "hide") == "show"
         )
         self._update_summary()
+        self._schedule_settings_save()
+
+    def _on_table_settings_change(self) -> None:
+        self._update_summary()
+        self._schedule_settings_save()
 
     def _update_summary(self) -> None:
         self.summary.update(
             self.table.rows_in_timestamp_scope(),
             self.table.rows_allowed_by_column_filters(),
         )
+
+    def _schedule_settings_save(self) -> None:
+        ui.timer(0, self._save_settings, once=True)
+
+    async def _save_settings(self) -> None:
+        settings = AppSettingsState(
+            column_filters={
+                column: ColumnFilterSettings(
+                    mode=mode,  # type: ignore[arg-type]
+                    value=list(value) if isinstance(value, tuple) else value,
+                )
+                for column, (mode, value) in self.table.column_filters.items()
+            },
+            sort_column=self.table.sort_column,
+            sort_descending=self.table.sort_descending,
+            visible_statuses=[
+                status
+                for status in StatusSummary.STATUSES
+                if status in self.table.visible_statuses
+            ],
+            start_mode=self.start_mode,
+            end_mode=self.end_mode,
+            custom_days_before=self.custom_days_before,
+            custom_start=self.custom_start,
+            custom_end=self.custom_end,
+            timestamp_filtering=self.timestamp_filtering.value,
+            show_unpartitioned_assets=self.table.show_unpartitioned_assets,
+        )
+        try:
+            await run.io_bound(self.settings_store.save, settings)
+        except Exception:
+            logger.exception("Could not save application settings")
+            ui.notify("Could not save application settings", type="negative")
 
     async def _on_metadata_change(self, event: GenericEventArguments) -> None:
         attempt_id = event.args.get("attempt_id")
@@ -991,18 +1083,21 @@ class AssetsStatusView(UIElem):
         self.custom_start = value
         self.start_mode = "custom_date"
         self.toolbar.restore_start_value(self.start_mode)
+        self._schedule_settings_save()
         ui.timer(0, self._load_all_assets, once=True)
 
     def _set_custom_end(self, value: datetime) -> None:
         self.custom_end = value
         self.end_mode = "custom"
         self.toolbar.restore_end_value(self.end_mode)
+        self._schedule_settings_save()
         ui.timer(0, self._load_all_assets, once=True)
 
     def _set_custom_days_before(self, value: float) -> None:
         self.custom_days_before = value
         self.start_mode = "custom_days"
         self.toolbar.restore_start_value(self.start_mode)
+        self._schedule_settings_save()
         ui.timer(0, self._load_all_assets, once=True)
 
     def _selected_end(self) -> datetime:

@@ -4,8 +4,14 @@ from pydantic import ValidationError
 from sqlalchemy import inspect
 from sqlmodel import Session, SQLModel, create_engine, select
 
-from query_app.models import AttemptMetadata
+from query_app.models import (
+    AppSettings,
+    AppSettingsState,
+    AttemptMetadata,
+    ColumnFilterSettings,
+)
 from query_app.metadata_store import AttemptMetadataStore
+from query_app.settings_store import AppSettingsStore
 
 
 class AttemptMetadataTests(TestCase):
@@ -84,3 +90,54 @@ class AttemptMetadataTests(TestCase):
         with self.assertRaises(ValidationError):
             store.set_tags("attempt-1", ["needs review"])
         self.assertEqual(store.get_many(["attempt-1"]), {})
+
+
+class AppSettingsStoreTests(TestCase):
+    def setUp(self) -> None:
+        self.engine = create_engine("sqlite://")
+        SQLModel.metadata.create_all(self.engine)
+        self.store = AppSettingsStore(self.engine)
+
+    def tearDown(self) -> None:
+        self.engine.dispose()
+
+    def test_missing_profile_loads_defaults(self) -> None:
+        settings = self.store.load()
+        self.assertEqual(settings.start_mode, "days_3")
+        self.assertEqual(settings.end_mode, "now")
+        self.assertNotIn("not-run", settings.visible_statuses)
+
+    def test_settings_round_trip_as_one_profile(self) -> None:
+        settings = AppSettingsState(
+            column_filters={
+                "asset": ColumnFilterSettings(mode="pattern", value="^lo_l1b"),
+                "status": ColumnFilterSettings(
+                    mode="one_of", value=["failed", "skipped"]
+                ),
+            },
+            sort_column="partition",
+            sort_descending=True,
+            start_mode="custom_days",
+            custom_days_before=4.5,
+            timestamp_filtering="partition_only",
+            show_unpartitioned_assets=True,
+        )
+        self.store.save(settings)
+        self.store.save(settings.model_copy(update={"end_mode": "custom"}))
+
+        loaded = self.store.load()
+        self.assertEqual(loaded, settings.model_copy(update={"end_mode": "custom"}))
+        with Session(self.engine) as session:
+            self.assertEqual(len(session.exec(select(AppSettings)).all()), 1)
+
+    def test_invalid_saved_document_falls_back_to_defaults(self) -> None:
+        with Session(self.engine) as session:
+            session.add(
+                AppSettings(
+                    profile="default",
+                    settings={"timestamp_filtering": "unknown"},
+                )
+            )
+            session.commit()
+
+        self.assertEqual(self.store.load().timestamp_filtering, "active_only")
