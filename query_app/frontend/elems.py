@@ -30,6 +30,7 @@ from .partition_time import (
     TimestampFiltering,
     include_partition,
 )
+from .summary import SUMMARY_DIMENSIONS, SummaryRow, summarize_status_rows
 
 
 logger = logging.getLogger("uvicorn.error.query_app.ui")
@@ -172,11 +173,13 @@ class ColumnMenu(UIElem):
         on_clear_sort: Callable[[], None],
         on_filter: Callable[[str, str, FilterValue], None],
         on_clear_filter: Callable[[str], None],
+        on_toggle_grouping: Callable[[str], None] | None = None,
     ) -> None:
         self.on_sort = on_sort
         self.on_clear_sort = on_clear_sort
         self.on_filter = on_filter
         self.on_clear_filter = on_clear_filter
+        self.on_toggle_grouping = on_toggle_grouping
         self.column = ""
 
     def render(self) -> None:
@@ -194,6 +197,9 @@ class ColumnMenu(UIElem):
                 ui.button("Clear sort", on_click=self._clear_sort).props(
                     "flat no-caps color=grey"
                 )
+            self.grouping_button = ui.button(
+                "Disable grouping", on_click=self._toggle_grouping
+            ).props("flat no-caps color=grey")
 
             ui.separator()
             self.mode_select = ui.select(
@@ -246,9 +252,15 @@ class ColumnMenu(UIElem):
         column: str,
         label: str,
         current_filter: tuple[str, FilterValue] | None,
+        grouping_enabled: bool | None = None,
     ) -> None:
         self.column = column
         self.title.set_text(label)
+        self.grouping_button.set_visibility(grouping_enabled is not None)
+        if grouping_enabled is not None:
+            self.grouping_button.set_text(
+                "Disable grouping" if grouping_enabled else "Enable grouping"
+            )
         mode, value = current_filter or ("pattern", "")
         self.mode_select.options = {
             "pattern": "Pattern",
@@ -268,6 +280,11 @@ class ColumnMenu(UIElem):
             self.text_input.set_value(value if isinstance(value, str) else "")
         self._update_filter_control_visibility()
         self.dialog.open()
+
+    def _toggle_grouping(self) -> None:
+        if self.on_toggle_grouping is not None:
+            self.on_toggle_grouping(self.column)
+        self.dialog.close()
 
     def _mode_changed(self) -> None:
         self._update_filter_control_visibility()
@@ -565,6 +582,14 @@ class AssetsStatusTable(UIElem):
             if self._matches_column_filters(row)
         ]
 
+    def visible_rows(self) -> list[AssetStatusRow]:
+        """Return rows after all detail-view filters, including status badges."""
+        return [
+            row
+            for row in self.rows_allowed_by_column_filters()
+            if row["status"] in self.visible_statuses
+        ]
+
     def _apply_filters(self) -> None:
         self.table.rows = [
             row
@@ -684,6 +709,181 @@ class AssetsStatusTable(UIElem):
         self.table.columns = self.columns
 
 
+class AssetsStatusSummaryTable(UIElem):
+    """Grouped status counts derived from the filtered detail rows."""
+
+    COLUMNS = [
+        {"name": "instrument", "label": "Instrument", "field": "instrument"},
+        {"name": "data_level", "label": "Data level", "field": "data_level"},
+        {"name": "descriptor", "label": "Descriptor", "field": "descriptor"},
+        {"name": "materialized", "label": "Materialized", "field": "materialized"},
+        {"name": "materializing", "label": "Materializing", "field": "materializing"},
+        {"name": "failed", "label": "Failed", "field": "failed"},
+        {"name": "skipped", "label": "Skipped", "field": "skipped"},
+        {"name": "not_run", "label": "Not run", "field": "not_run"},
+        {"name": "not_found", "label": "Not found", "field": "not_found"},
+    ]
+
+    def __init__(self, *, on_settings_change: Callable[[], None]) -> None:
+        self.on_settings_change = on_settings_change
+        self.source_rows: list[AssetStatusRow] = []
+        self.enabled_dimensions = set(SUMMARY_DIMENSIONS)
+        self.column_filters: dict[str, tuple[str, FilterValue]] = {}
+        self.sort_column = "instrument"
+        self.sort_descending = False
+        self.columns = [
+            {**column, "sortable": False, "filter_value": "", "sort_direction": ""}
+            for column in self.COLUMNS
+        ]
+
+    def render(self) -> None:
+        self.table = ui.table(
+            columns=self.columns,
+            rows=[],
+            row_key="row_id",
+            pagination={"rowsPerPage": 25, "sortBy": self.sort_column},
+        ).classes("w-full shadow-none border rounded-lg")
+        self.table.props("flat bordered separator=horizontal")
+        self.table.add_slot(
+            "header-cell",
+            """
+            <q-th
+              :props="props"
+              class="cursor-pointer"
+              @click="$parent.$emit('header-click', {column: props.col.name})"
+            >
+              <div class="row items-center no-wrap q-gutter-xs">
+                <span>{{ props.col.label }}</span>
+                <q-icon v-if="props.col.filter_value" name="filter_alt" color="primary" size="xs" />
+                <q-icon
+                  v-if="props.col.grouping_disabled"
+                  name="layers_clear"
+                  color="grey"
+                  size="xs"
+                />
+                <q-icon
+                  v-if="props.col.sort_direction"
+                  :name="props.col.sort_direction === 'asc' ? 'arrow_upward' : 'arrow_downward'"
+                  color="primary"
+                  size="xs"
+                />
+                <q-icon name="expand_more" size="xs" />
+              </div>
+            </q-th>
+            """,
+        )
+        self.table.on("header-click", self._on_header_click)
+        self.column_menu = ColumnMenu(
+            on_sort=self._set_sort,
+            on_clear_sort=lambda: self._set_sort("", descending=False),
+            on_filter=self._set_column_filter,
+            on_clear_filter=self._clear_column_filter,
+            on_toggle_grouping=self._toggle_grouping,
+        ).build()
+
+    def set_source_rows(self, rows: list[AssetStatusRow]) -> None:
+        self.source_rows = rows
+        self._apply()
+
+    def restore_settings(self, settings: AppSettingsState) -> None:
+        self.enabled_dimensions = set(settings.summary_group_dimensions)
+        self.column_filters = {
+            column: (
+                item.mode,
+                tuple(item.value) if isinstance(item.value, list) else item.value,
+            )
+            for column, item in settings.summary_column_filters.items()
+            if any(definition["name"] == column for definition in self.COLUMNS)
+        }
+        self.sort_column = settings.summary_sort_column
+        self.sort_descending = settings.summary_sort_descending
+        pagination = dict(self.table.pagination)
+        pagination["sortBy"] = self.sort_column or None
+        pagination["descending"] = self.sort_descending
+        self.table.pagination = pagination
+        self._refresh_column_metadata()
+        self._apply()
+
+    def _apply(self) -> None:
+        rows = summarize_status_rows(self.source_rows, self.enabled_dimensions)
+        self.table.rows = [row for row in rows if self._matches_filters(row)]
+        self.table.update()
+
+    def _matches_filters(self, row: SummaryRow) -> bool:
+        for column, (mode, expected) in self.column_filters.items():
+            actual = "" if row[column] is None else str(row[column])  # type: ignore[literal-required]
+            if mode == "pattern" and isinstance(expected, str):
+                if not matches_search_expression(actual, expected):
+                    return False
+            elif mode == "regex" and isinstance(expected, str):
+                if not matches_regex(actual, expected):
+                    return False
+            elif mode == "empty" and actual:
+                return False
+            elif mode == "not_empty" and not actual:
+                return False
+        return True
+
+    def _on_header_click(self, event: GenericEventArguments) -> None:
+        column = str(event.args["column"])
+        definition = next(item for item in self.columns if item["name"] == column)
+        self.column_menu.open(
+            column=column,
+            label=str(definition["label"]),
+            current_filter=self.column_filters.get(column),
+            grouping_enabled=(
+                column in self.enabled_dimensions if column in SUMMARY_DIMENSIONS else None
+            ),
+        )
+
+    def _toggle_grouping(self, column: str) -> None:
+        if column in self.enabled_dimensions:
+            self.enabled_dimensions.remove(column)
+        else:
+            self.enabled_dimensions.add(column)
+        self._refresh_column_metadata()
+        self._apply()
+        self.on_settings_change()
+
+    def _set_column_filter(self, column: str, mode: str, value: FilterValue) -> None:
+        self.column_filters[column] = (mode, value)
+        self._refresh_column_metadata()
+        self._apply()
+        self.on_settings_change()
+
+    def _clear_column_filter(self, column: str) -> None:
+        self.column_filters.pop(column, None)
+        self._refresh_column_metadata()
+        self._apply()
+        self.on_settings_change()
+
+    def _set_sort(self, column: str, descending: bool) -> None:
+        self.sort_column = column
+        self.sort_descending = descending
+        pagination = dict(self.table.pagination)
+        pagination["sortBy"] = column or None
+        pagination["descending"] = descending
+        self.table.pagination = pagination
+        self._refresh_column_metadata()
+        self.table.update()
+        self.on_settings_change()
+
+    def _refresh_column_metadata(self) -> None:
+        for column in self.columns:
+            name = str(column["name"])
+            current_filter = self.column_filters.get(name)
+            column["filter_value"] = "" if current_filter is None else current_filter[1]
+            column["grouping_disabled"] = (
+                name in SUMMARY_DIMENSIONS and name not in self.enabled_dimensions
+            )
+            column["sort_direction"] = (
+                ("desc" if self.sort_descending else "asc")
+                if name == self.sort_column
+                else ""
+            )
+        self.table.columns = self.columns
+
+
 class DateTimePickerDialog(UIElem):
     """UTC date-and-time picker used by the range controls."""
 
@@ -780,6 +980,7 @@ class AssetToolbar(UIElem):
         on_end_change: Callable[..., object],
         on_timestamp_filtering_change: Callable[..., object],
         on_unpartitioned_asset_change: Callable[..., object],
+        on_view_change: Callable[..., object],
         on_refresh: Callable[..., object],
         settings: AppSettingsState,
     ) -> None:
@@ -787,6 +988,7 @@ class AssetToolbar(UIElem):
         self.on_end_change = on_end_change
         self.on_timestamp_filtering_change = on_timestamp_filtering_change
         self.on_unpartitioned_asset_change = on_unpartitioned_asset_change
+        self.on_view_change = on_view_change
         self.on_refresh = on_refresh
         self.settings = settings
         self.start_select: Select
@@ -794,9 +996,20 @@ class AssetToolbar(UIElem):
         self.timestamp_filtering_select: Select
         self.unpartitioned_asset_select: Select
         self.refresh_button: Button
+        self.view_select: Select
 
     def render(self) -> None:
         with ui.row().classes("w-full items-end gap-3"):
+            self.view_select = (
+                ui.select(
+                    options={"all_rows": "All rows", "summary": "Summary"},
+                    value=self.settings.view_mode,
+                    label="View",
+                    on_change=self.on_view_change,
+                )
+                .props("outlined")
+                .classes("w-40")
+            )
             self.start_select = (
                 ui.select(
                     options={
@@ -864,6 +1077,7 @@ class AssetToolbar(UIElem):
             ).props("unelevated")
 
     def set_loading(self, loading: bool) -> None:
+        self.view_select.set_enabled(not loading)
         self.start_select.set_enabled(not loading)
         self.end_select.set_enabled(not loading)
         self.timestamp_filtering_select.set_enabled(not loading)
@@ -897,6 +1111,7 @@ class AssetsStatusView(UIElem):
         self.timestamp_filtering = TimestampFiltering(
             self.settings.timestamp_filtering
         )
+        self.view_mode = self.settings.view_mode
         self.toolbar: AssetToolbar
         self.summary: StatusSummary
         self.table: AssetsStatusTable
@@ -910,6 +1125,7 @@ class AssetsStatusView(UIElem):
                 on_end_change=self._on_end_change,
                 on_timestamp_filtering_change=self._on_timestamp_filtering_change,
                 on_unpartitioned_asset_change=self._on_unpartitioned_asset_change,
+                on_view_change=self._on_view_change,
                 on_refresh=self._refresh,
                 settings=self.settings,
             ).build()
@@ -923,6 +1139,11 @@ class AssetsStatusView(UIElem):
                 on_settings_change=self._on_table_settings_change,
             ).build()
             self.table.restore_settings(self.settings)
+            self.summary_table = AssetsStatusSummaryTable(
+                on_settings_change=self._on_summary_settings_change,
+            ).build()
+            self.summary_table.restore_settings(self.settings)
+            self._apply_view_visibility()
             self.start_dialog = DateTimePickerDialog(
                 title="Custom start date",
                 on_apply=self._set_custom_start,
@@ -959,6 +1180,18 @@ class AssetsStatusView(UIElem):
 
     async def _refresh(self) -> None:
         await self._load_all_assets()
+
+    def _on_view_change(self, event: object) -> None:
+        value = str(getattr(event, "value", ""))
+        if value not in {"all_rows", "summary"}:
+            return
+        self.view_mode = value
+        self._apply_view_visibility()
+        self._schedule_settings_save()
+
+    def _apply_view_visibility(self) -> None:
+        self.table.table.set_visibility(self.view_mode == "all_rows")
+        self.summary_table.table.set_visibility(self.view_mode == "summary")
 
     async def _on_start_change(self, event: object) -> None:
         value = str(getattr(event, "value", ""))
@@ -997,6 +1230,7 @@ class AssetsStatusView(UIElem):
 
     def _on_status_filter_change(self, statuses: set[str]) -> None:
         self.table.set_visible_statuses(statuses)
+        self._update_summary()
         self._schedule_settings_save()
 
     def _on_unpartitioned_asset_change(self, event: object) -> None:
@@ -1010,11 +1244,15 @@ class AssetsStatusView(UIElem):
         self._update_summary()
         self._schedule_settings_save()
 
+    def _on_summary_settings_change(self) -> None:
+        self._schedule_settings_save()
+
     def _update_summary(self) -> None:
         self.summary.update(
             self.table.rows_in_timestamp_scope(),
             self.table.rows_allowed_by_column_filters(),
         )
+        self.summary_table.set_source_rows(self.table.visible_rows())
 
     def _schedule_settings_save(self) -> None:
         ui.timer(0, self._save_settings, once=True)
@@ -1042,6 +1280,21 @@ class AssetsStatusView(UIElem):
             custom_end=self.custom_end,
             timestamp_filtering=self.timestamp_filtering.value,
             show_unpartitioned_assets=self.table.show_unpartitioned_assets,
+            view_mode=self.view_mode,
+            summary_column_filters={
+                column: ColumnFilterSettings(
+                    mode=mode,  # type: ignore[arg-type]
+                    value=list(value) if isinstance(value, tuple) else value,
+                )
+                for column, (mode, value) in self.summary_table.column_filters.items()
+            },
+            summary_sort_column=self.summary_table.sort_column,  # type: ignore[arg-type]
+            summary_sort_descending=self.summary_table.sort_descending,
+            summary_group_dimensions=[
+                dimension
+                for dimension in SUMMARY_DIMENSIONS
+                if dimension in self.summary_table.enabled_dimensions
+            ],
         )
         try:
             await run.io_bound(self.settings_store.save, settings)

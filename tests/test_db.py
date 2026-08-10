@@ -121,6 +121,13 @@ class AppSettingsStoreTests(TestCase):
             custom_days_before=4.5,
             timestamp_filtering="partition_only",
             show_unpartitioned_assets=True,
+            view_mode="summary",
+            summary_column_filters={
+                "instrument": ColumnFilterSettings(mode="pattern", value="^mag$")
+            },
+            summary_sort_column="failed",
+            summary_sort_descending=True,
+            summary_group_dimensions=["instrument", "data_level"],
         )
         self.store.save(settings)
         self.store.save(settings.model_copy(update={"end_mode": "custom"}))

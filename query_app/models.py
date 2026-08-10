@@ -72,6 +72,28 @@ class AppSettingsState(BaseModel):
         "active_only", "active_or_partition", "partition_only"
     ] = "active_only"
     show_unpartitioned_assets: bool = False
+    view_mode: Literal["all_rows", "summary"] = "all_rows"
+    summary_column_filters: dict[str, ColumnFilterSettings] = PydanticField(
+        default_factory=dict
+    )
+    summary_sort_column: Literal[
+        "",
+        "instrument",
+        "data_level",
+        "descriptor",
+        "materialized",
+        "materializing",
+        "failed",
+        "skipped",
+        "not_run",
+        "not_found",
+    ] = "instrument"
+    summary_sort_descending: bool = False
+    summary_group_dimensions: list[
+        Literal["instrument", "data_level", "descriptor"]
+    ] = PydanticField(
+        default_factory=lambda: ["instrument", "data_level", "descriptor"]
+    )
 
 
 class AppSettings(SQLModel, table=True):
