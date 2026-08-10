@@ -213,6 +213,7 @@ class ColumnMenu(UIElem):
                     label="Pattern",
                     placeholder="^prefix* -excluded suffix$",
                 )
+                .on("keydown.enter", self._apply_filter)
                 .props("outlined clearable")
                 .classes("w-full")
             )
