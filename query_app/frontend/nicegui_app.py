@@ -1,5 +1,7 @@
 from nicegui import ui
 
+from query_app.db import create_db_and_tables
+
 from .elems import AssetsStatusView, UIElem
 
 
@@ -14,6 +16,7 @@ def index() -> None:
 
 
 if __name__ in {"__main__", "__mp_main__"}:
+    create_db_and_tables()
     ui.run(
         title="Dagster asset status",
         favicon="📊",

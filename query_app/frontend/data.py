@@ -64,6 +64,8 @@ class AssetStatusRow(TypedDict):
     event_type: str | None
     event_scope: str | None
     step_key: str | None
+    tags: str
+    notes: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -503,6 +505,8 @@ def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusR
         "event_type": activity.event_type,
         "event_scope": activity.event_scope,
         "step_key": activity.step_key,
+        "tags": "",
+        "notes": "",
     }
 
 

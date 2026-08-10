@@ -13,6 +13,9 @@ from nicegui.elements.button import Button
 from nicegui.elements.label import Label
 from nicegui.elements.select import Select
 from nicegui.elements.table import Table
+from pydantic import ValidationError
+
+from query_app.metadata_store import AttemptMetadataStore
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
 from .filtering import is_valid_regex, matches_regex, matches_search_expression
@@ -299,6 +302,8 @@ class AssetsStatusTable(UIElem):
             "sortable": True,
         },
         {"name": "status", "label": "Status", "field": "status", "sortable": True},
+        {"name": "tags", "label": "Tags", "field": "tags", "sortable": True},
+        {"name": "notes", "label": "Notes", "field": "notes", "sortable": True},
         {
             "name": "skip_reason",
             "label": "Skip reason",
@@ -312,7 +317,8 @@ class AssetsStatusTable(UIElem):
         },
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, on_metadata_change: Callable[..., object]) -> None:
+        self.on_metadata_change = on_metadata_change
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
         self.show_unpartitioned_assets = False
@@ -334,6 +340,10 @@ class AssetsStatusTable(UIElem):
         ]
 
     def render(self) -> None:
+        ui.add_css(
+            ".metadata-input input::placeholder, "
+            ".metadata-input textarea::placeholder { color: #cbd5e1; opacity: 1; }"
+        )
         self.table = ui.table(
             columns=self.columns,
             rows=[],
@@ -369,6 +379,7 @@ class AssetsStatusTable(UIElem):
             """,
         )
         self.table.on("header-click", self._on_header_click)
+        self.table.on("metadata-change", self.on_metadata_change)
         self.table.add_slot(
             "body-cell-asset",
             """
@@ -421,6 +432,46 @@ class AssetsStatusTable(UIElem):
             </q-td>
             """,
         )
+        self.table.add_slot(
+            "body-cell-tags",
+            """
+            <q-td :props="props">
+              <q-input
+                :model-value="props.row.tags"
+                :disable="!props.row.attempt_id"
+                class="metadata-input"
+                dense borderless
+                placeholder="Add tags"
+                @change="$parent.$emit('metadata-change', {
+                  row_id: props.row.row_id,
+                  attempt_id: props.row.attempt_id,
+                  field: 'tags',
+                  value: $event,
+                })"
+              />
+            </q-td>
+            """,
+        )
+        self.table.add_slot(
+            "body-cell-notes",
+            """
+            <q-td :props="props">
+              <q-input
+                :model-value="props.row.notes"
+                :disable="!props.row.attempt_id"
+                class="metadata-input"
+                dense borderless autogrow
+                placeholder="Add a note"
+                @change="$parent.$emit('metadata-change', {
+                  row_id: props.row.row_id,
+                  attempt_id: props.row.attempt_id,
+                  field: 'notes',
+                  value: $event,
+                })"
+              />
+            </q-td>
+            """,
+        )
         self.column_menu = ColumnMenu(
             on_sort=self._set_sort,
             on_clear_sort=lambda: self._set_sort("", descending=False),
@@ -430,6 +481,20 @@ class AssetsStatusTable(UIElem):
 
     def set_rows(self, rows: list[AssetStatusRow]) -> None:
         self.all_rows = rows
+        self._apply_filters()
+
+    def update_metadata(self, row_id: str, field: str, value: str) -> None:
+        for row in self.all_rows:
+            if row["row_id"] == row_id:
+                if field == "tags":
+                    row["tags"] = value
+                elif field == "notes":
+                    row["notes"] = value
+                break
+        self._apply_filters()
+
+    def refresh(self) -> None:
+        """Restore rendered values from the current row models."""
         self._apply_filters()
 
     def set_visible_statuses(self, statuses: set[str]) -> None:
@@ -737,8 +802,13 @@ class AssetToolbar(UIElem):
 
 
 class AssetsStatusView(UIElem):
-    def __init__(self, data_source: DagsterAssetsDataSource | None = None) -> None:
+    def __init__(
+        self,
+        data_source: DagsterAssetsDataSource | None = None,
+        metadata_store: AttemptMetadataStore | None = None,
+    ) -> None:
         self.data_source = data_source or DagsterAssetsDataSource()
+        self.metadata_store = metadata_store or AttemptMetadataStore()
         self.assets: list[AssetOption] = []
         self.start_mode = "days_3"
         self.end_mode = "now"
@@ -764,7 +834,9 @@ class AssetsStatusView(UIElem):
             self.summary = StatusSummary(
                 on_change=self._on_status_filter_change
             ).build()
-            self.table = AssetsStatusTable().build()
+            self.table = AssetsStatusTable(
+                on_metadata_change=self._on_metadata_change
+            ).build()
             self.start_dialog = DateTimePickerDialog(
                 title="Custom start date",
                 on_apply=self._set_custom_start,
@@ -843,6 +915,37 @@ class AssetsStatusView(UIElem):
         )
         self.summary.update(self.table.rows_in_timestamp_scope())
 
+    async def _on_metadata_change(self, event: GenericEventArguments) -> None:
+        attempt_id = event.args.get("attempt_id")
+        if not attempt_id:
+            return
+        row_id = str(event.args["row_id"])
+        field = str(event.args["field"])
+        value = str(event.args.get("value") or "")
+        try:
+            if field == "tags":
+                tags = [tag.strip() for tag in value.split(";") if tag.strip()]
+                metadata = await run.io_bound(
+                    self.metadata_store.set_tags, str(attempt_id), tags
+                )
+                display_value = "; ".join(metadata.tags)
+            elif field == "notes":
+                metadata = await run.io_bound(
+                    self.metadata_store.set_notes, str(attempt_id), value
+                )
+                display_value = metadata.notes
+            else:
+                return
+            self.table.update_metadata(row_id, field, display_value)
+        except ValidationError as exc:
+            self.table.refresh()
+            message = exc.errors()[0].get("msg", "Invalid metadata")
+            ui.notify(str(message).removeprefix("Value error, "), type="negative")
+        except Exception:
+            self.table.refresh()
+            logger.exception("Could not save attempt metadata")
+            ui.notify("Could not save metadata", type="negative")
+
     def _set_custom_start(self, value: datetime) -> None:
         self.custom_start = value
         self.start_mode = "custom_date"
@@ -900,6 +1003,21 @@ class AssetsStatusView(UIElem):
                 ),
                 assets=tuple(self.assets),
             )
+            metadata_by_attempt = await run.io_bound(
+                self.metadata_store.get_many,
+                (
+                    attempt_id
+                    for row in rows
+                    if (attempt_id := row["attempt_id"]) is not None
+                ),
+            )
+            for row in rows:
+                attempt_id = row["attempt_id"]
+                if attempt_id is None or attempt_id not in metadata_by_attempt:
+                    continue
+                metadata = metadata_by_attempt[attempt_id]
+                row["tags"] = "; ".join(metadata.tags)
+                row["notes"] = metadata.notes
             data_elapsed = perf_counter() - data_started
             ui_started = perf_counter()
             self.table.set_rows(rows)

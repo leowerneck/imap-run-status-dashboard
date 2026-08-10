@@ -31,4 +31,4 @@ class AttemptMetadata(SQLModel, table=True):
 
     @classmethod
     def parse_tags_str(cls, tags_str: str) -> list[str]:
-        return [s.strip() for s in tags_str.split(";")]
+        return [tag.strip() for tag in tags_str.split(";") if tag.strip()]
