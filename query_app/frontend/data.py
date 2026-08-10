@@ -548,7 +548,30 @@ def _reconcile_native_statuses(
             if key not in target_keys or row.asset_path != asset_path:
                 continue
             native_status = status_by_partition.get(row.partition)
-            if native_status is None or native_status == row.status:
+            if native_status is None:
+                if (
+                    row.event_scope is None
+                    and row.status
+                    in {
+                        PartitionCategory.FAILED.value,
+                        PartitionCategory.MATERIALIZING.value,
+                    }
+                ):
+                    # Recent run activity only tells us that this asset was
+                    # selected/planned in a failed or active run.  When Dagster's
+                    # native partition state still says unmaterialized, retract
+                    # that run-level inference.  Explicit asset events have an
+                    # event_scope and remain authoritative.
+                    rows[key] = _ActivityRow(
+                        asset_path=row.asset_path,
+                        partition=row.partition,
+                        timestamp="",
+                        sort_timestamp=float("-inf"),
+                        status=PartitionCategory.NOT_RUN.value,
+                        updated_in_window=False,
+                    )
+                continue
+            if native_status == row.status:
                 continue
             rows[key] = _ActivityRow(
                 asset_path=row.asset_path,
