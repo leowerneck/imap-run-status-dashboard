@@ -4,6 +4,7 @@ from query_app.frontend.filtering import (
     is_valid_regex,
     matches_regex,
     matches_search_expression,
+    matches_tag_search_expression,
 )
 
 
@@ -49,6 +50,22 @@ class SearchExpressionTests(TestCase):
         self.assertFalse(matches_search_expression("anything", "^$"))
         self.assertFalse(matches_search_expression("", "-^$"))
         self.assertTrue(matches_search_expression("anything", "-^$"))
+
+    def test_tag_terms_match_individual_tags(self) -> None:
+        tags = "needs-review; source_missing; important"
+        self.assertTrue(matches_tag_search_expression(tags, "^needs important$"))
+        self.assertTrue(matches_tag_search_expression(tags, "^source_**$"))
+        self.assertFalse(matches_tag_search_expression(tags, "needs$ important$"))
+        self.assertFalse(matches_tag_search_expression(tags, "^review important"))
+
+    def test_excluded_tag_term_rejects_if_any_tag_matches(self) -> None:
+        tags = "reviewed; important"
+        self.assertFalse(matches_tag_search_expression(tags, "-important"))
+        self.assertTrue(matches_tag_search_expression(tags, "-blocked"))
+
+    def test_positive_tag_term_does_not_match_an_empty_tag_list(self) -> None:
+        self.assertFalse(matches_tag_search_expression("", "important"))
+        self.assertTrue(matches_tag_search_expression("", "-important"))
 
     def test_regex_has_standard_python_semantics(self) -> None:
         self.assertTrue(matches_regex("alpha_123", r"^alpha_\d+$"))

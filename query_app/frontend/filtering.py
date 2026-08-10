@@ -56,6 +56,23 @@ def matches_search_expression(value: str, expression: str) -> bool:
     return all(term.matches(value) for term in parse_search_expression(expression))
 
 
+def matches_tag_search_expression(tags: str, expression: str) -> bool:
+    """Match each search term against individual semicolon-delimited tags.
+
+    Every positive term must match at least one tag. An excluded term succeeds only
+    when it matches none of the tags.
+    """
+    values = tuple(tag.strip() for tag in tags.split(";") if tag.strip())
+    return all(
+        (
+            all(term.matches(value) for value in values)
+            if term.exclude
+            else any(term.matches(value) for value in values)
+        )
+        for term in parse_search_expression(expression)
+    )
+
+
 def is_valid_regex(expression: str) -> bool:
     """Return whether an expression is a valid Python regular expression."""
     try:

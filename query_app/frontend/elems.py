@@ -18,7 +18,12 @@ from pydantic import ValidationError
 from query_app.metadata_store import AttemptMetadataStore
 
 from .data import AssetOption, AssetStatusRow, DagsterAssetsDataSource
-from .filtering import is_valid_regex, matches_regex, matches_search_expression
+from .filtering import (
+    is_valid_regex,
+    matches_regex,
+    matches_search_expression,
+    matches_tag_search_expression,
+)
 from .partition_time import (
     TimestampFiltering,
     include_partition,
@@ -551,7 +556,12 @@ class AssetsStatusTable(UIElem):
         for column, (mode, expected) in self.column_filters.items():
             actual = str(row[column])
             if mode == "pattern" and isinstance(expected, str):
-                if not matches_search_expression(actual, expected):
+                matcher = (
+                    matches_tag_search_expression
+                    if column == "tags"
+                    else matches_search_expression
+                )
+                if not matcher(actual, expected):
                     return False
             if mode == "regex" and isinstance(expected, str):
                 if not matches_regex(actual, expected):
