@@ -18,7 +18,11 @@ class SearchTerm:
             regex = f".*{regex}"
         if not self.anchor_end:
             regex = f"{regex}.*"
-        matched = re.fullmatch(regex, value, flags=re.IGNORECASE) is not None
+        # ``.*`` should span the entire cell, including line breaks in metadata
+        # fields such as skip reasons and missing-file details.
+        matched = (
+            re.fullmatch(regex, value, flags=re.IGNORECASE | re.DOTALL) is not None
+        )
         return not matched if self.exclude else matched
 
 

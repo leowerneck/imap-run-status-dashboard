@@ -34,6 +34,11 @@ class SearchExpressionTests(TestCase):
         self.assertTrue(matches_search_expression("alpha_beta", "-gamma"))
         self.assertFalse(matches_search_expression("alpha_beta", "-beta"))
 
+    def test_matching_spans_newlines(self) -> None:
+        value = "Not enough information to process.\nMissing ultra_l1a in range"
+        self.assertTrue(matches_search_expression(value, "ultra"))
+        self.assertFalse(matches_search_expression(value, "-ultra"))
+
     def test_spaces_combine_terms_with_and(self) -> None:
         self.assertTrue(matches_search_expression("alpha_beta", "alpha beta"))
         self.assertTrue(matches_search_expression("alpha_beta", "^alpha -gamma beta$"))
