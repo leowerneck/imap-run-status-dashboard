@@ -638,6 +638,14 @@ def _reconcile_partition_runs(
                         key = (asset_path, partition)
                         if key not in unresolved or key in terminal_keys:
                             continue
+                        # A failed run can plan many assets without any particular
+                        # asset being the cause of (or even reached by) the failure.
+                        # Only use the run-level failure to attach identity/details
+                        # to a partition Dagster already classified as failed.  An
+                        # explicit per-asset terminal event is handled above and may
+                        # still promote a not-run row independently.
+                        if rows[key].status != PartitionCategory.FAILED.value:
+                            continue
                         updated = run_record.update_time or window_start
                         attempt_id = make_attempt_id(
                             dagster_source=dagster_source,
