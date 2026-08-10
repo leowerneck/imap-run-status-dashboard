@@ -474,7 +474,7 @@ class AssetsStatusTable(UIElem):
                 :disable="!props.row.attempt_id"
                 class="metadata-input"
                 dense borderless
-                placeholder="Add a tag"
+                :placeholder="props.row.attempt_id ? 'Add a tag' : ''"
                 @change="$parent.$emit('metadata-change', {
                   row_id: props.row.row_id,
                   attempt_id: props.row.attempt_id,
@@ -494,7 +494,7 @@ class AssetsStatusTable(UIElem):
                 :disable="!props.row.attempt_id"
                 class="metadata-input"
                 dense borderless autogrow
-                placeholder="Add a note"
+                :placeholder="props.row.attempt_id ? 'Add a note' : ''"
                 @change="$parent.$emit('metadata-change', {
                   row_id: props.row.row_id,
                   attempt_id: props.row.attempt_id,
