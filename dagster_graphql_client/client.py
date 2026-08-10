@@ -62,6 +62,8 @@ class DagsterGraphQLClient(BaseClient):
                     results {
                       __typename
                       ... on FailedToMaterializeEvent {
+                        runId
+                        stepKey
                         partition
                         timestamp
                         materializationFailureType
@@ -75,6 +77,8 @@ class DagsterGraphQLClient(BaseClient):
                         }
                       }
                       ... on ObservationEvent {
+                        runId
+                        stepKey
                         partition
                         timestamp
                         metadataEntries {
@@ -275,6 +279,8 @@ class DagsterGraphQLClient(BaseClient):
                       events {
                         __typename
                         ... on MaterializationEvent {
+                          runId
+                          stepKey
                           timestamp
                           partition
                           assetKey {
@@ -282,6 +288,8 @@ class DagsterGraphQLClient(BaseClient):
                           }
                         }
                         ... on FailedToMaterializeEvent {
+                          runId
+                          stepKey
                           timestamp
                           partition
                           assetKey {
@@ -298,6 +306,8 @@ class DagsterGraphQLClient(BaseClient):
                           }
                         }
                         ... on ObservationEvent {
+                          runId
+                          stepKey
                           timestamp
                           partition
                           assetKey {
@@ -414,6 +424,8 @@ class DagsterGraphQLClient(BaseClient):
                     events {
                       __typename
                       ... on MaterializationEvent {
+                        runId
+                        stepKey
                         timestamp
                         partition
                         assetKey {
@@ -421,6 +433,8 @@ class DagsterGraphQLClient(BaseClient):
                         }
                       }
                       ... on FailedToMaterializeEvent {
+                        runId
+                        stepKey
                         timestamp
                         partition
                         assetKey {
@@ -437,6 +451,8 @@ class DagsterGraphQLClient(BaseClient):
                         }
                       }
                       ... on ObservationEvent {
+                        runId
+                        stepKey
                         timestamp
                         partition
                         assetKey {

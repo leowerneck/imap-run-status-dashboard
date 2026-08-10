@@ -38,6 +38,8 @@ class AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMate
     BaseModel
 ):
     typename__: Literal["FailedToMaterializeEvent"] = Field(alias="__typename")
+    run_id: str = Field(alias="runId")
+    step_key: Optional[str] = Field(alias="stepKey")
     partition: Optional[str]
     timestamp: str
     materialization_failure_type: AssetMaterializationFailureType = Field(
@@ -103,6 +105,8 @@ class AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationE
     BaseModel
 ):
     typename__: Literal["ObservationEvent"] = Field(alias="__typename")
+    run_id: str = Field(alias="runId")
+    step_key: Optional[str] = Field(alias="stepKey")
     partition: Optional[str]
     timestamp: str
     metadata_entries: list[

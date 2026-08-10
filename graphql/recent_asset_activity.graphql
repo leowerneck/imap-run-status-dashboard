@@ -27,6 +27,8 @@ query RecentAssetActivity(
           events {
             __typename
             ... on MaterializationEvent {
+              runId
+              stepKey
               timestamp
               partition
               assetKey {
@@ -34,6 +36,8 @@ query RecentAssetActivity(
               }
             }
             ... on FailedToMaterializeEvent {
+              runId
+              stepKey
               timestamp
               partition
               assetKey {
@@ -50,6 +54,8 @@ query RecentAssetActivity(
               }
             }
             ... on ObservationEvent {
+              runId
+              stepKey
               timestamp
               partition
               assetKey {

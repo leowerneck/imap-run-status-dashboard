@@ -218,6 +218,8 @@ class RunAssetActivityRunOrErrorRunEventConnectionEventsStepExpectationResultEve
 
 class RunAssetActivityRunOrErrorRunEventConnectionEventsMaterializationEvent(BaseModel):
     typename__: Literal["MaterializationEvent"] = Field(alias="__typename")
+    run_id: str = Field(alias="runId")
+    step_key: Optional[str] = Field(alias="stepKey")
     timestamp: str
     partition: Optional[str]
     asset_key: Optional[
@@ -233,6 +235,8 @@ class RunAssetActivityRunOrErrorRunEventConnectionEventsMaterializationEventAsse
 
 class RunAssetActivityRunOrErrorRunEventConnectionEventsObservationEvent(BaseModel):
     typename__: Literal["ObservationEvent"] = Field(alias="__typename")
+    run_id: str = Field(alias="runId")
+    step_key: Optional[str] = Field(alias="stepKey")
     timestamp: str
     partition: Optional[str]
     asset_key: Optional[
@@ -295,6 +299,8 @@ class RunAssetActivityRunOrErrorRunEventConnectionEventsFailedToMaterializeEvent
     BaseModel
 ):
     typename__: Literal["FailedToMaterializeEvent"] = Field(alias="__typename")
+    run_id: str = Field(alias="runId")
+    step_key: Optional[str] = Field(alias="stepKey")
     timestamp: str
     partition: Optional[str]
     asset_key: Optional[

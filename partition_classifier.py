@@ -41,7 +41,22 @@ class PartitionCategory(StrEnum):
 @dataclass(frozen=True, slots=True)
 class SkippedPartition:
     partition: str
+    run_id: str
+    step_key: str | None
+    event_type: str
     timestamp: str
+    reason: str
+    metadata: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PartitionFailureDetails:
+    partition: str
+    run_id: str
+    step_key: str | None
+    event_type: str
+    timestamp: str
+    skipped: bool
     reason: str
     metadata: tuple[tuple[str, str], ...] = ()
 
@@ -80,6 +95,9 @@ class _DefaultStatuses(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class _SkipMarker:
+    run_id: str
+    step_key: str | None
+    event_type: str
     timestamp: str
     sort_key: float
     skipped: bool
@@ -124,6 +142,9 @@ def classify_asset_partitions(
     skipped_details = tuple(
         SkippedPartition(
             partition=partition,
+            run_id=markers[partition].run_id,
+            step_key=markers[partition].step_key,
+            event_type=markers[partition].event_type,
             timestamp=markers[partition].timestamp,
             reason=markers[partition].reason,
             metadata=markers[partition].metadata,
@@ -177,12 +198,50 @@ def get_skipped_partition_details(
     return {
         partition: SkippedPartition(
             partition=partition,
+            run_id=marker.run_id,
+            step_key=marker.step_key,
+            event_type=marker.event_type,
             timestamp=marker.timestamp,
             reason=marker.reason,
             metadata=marker.metadata,
         )
         for partition, marker in markers.items()
         if marker.skipped
+    }
+
+
+def get_partition_failure_details(
+    client: DagsterGraphQLClient,
+    asset_key: Sequence[str],
+    partitions: Sequence[str],
+    *,
+    history_page_size: int = DEFAULT_HISTORY_PAGE_SIZE,
+    history_partition_batch_size: int = DEFAULT_HISTORY_PARTITION_BATCH_SIZE,
+) -> dict[str, PartitionFailureDetails]:
+    """Return latest failure or skip markers for requested partition keys."""
+    if not partitions:
+        return {}
+    markers = _load_skip_markers(
+        client,
+        AssetKeyInput(path=list(asset_key)),
+        partitions,
+        set(partitions),
+        page_size=history_page_size,
+        partition_batch_size=history_partition_batch_size,
+    )
+    return {
+        partition: PartitionFailureDetails(
+            partition=partition,
+            run_id=marker.run_id,
+            step_key=marker.step_key,
+            event_type=marker.event_type,
+            timestamp=marker.timestamp,
+            skipped=marker.skipped,
+            reason=marker.reason,
+            metadata=marker.metadata,
+        )
+        for partition, marker in markers.items()
+        if marker.skipped or marker.event_type == "FailedToMaterializeEvent"
     }
 
 
@@ -377,6 +436,9 @@ def _skip_marker(event: object) -> _SkipMarker | None:
             if hasattr(entry, "text")
         )
         return _SkipMarker(
+            run_id=event.run_id,
+            step_key=event.step_key,
+            event_type=event.typename__,
             timestamp=event.timestamp,
             sort_key=_timestamp_sort_key(event.timestamp),
             skipped=(
@@ -405,6 +467,9 @@ def _skip_marker(event: object) -> _SkipMarker | None:
             if isinstance(entry, ObservationTextMetadata)
         )
         return _SkipMarker(
+            run_id=event.run_id,
+            step_key=event.step_key,
+            event_type=event.typename__,
             timestamp=event.timestamp,
             sort_key=_timestamp_sort_key(event.timestamp),
             skipped=status.casefold().startswith("skipped"),

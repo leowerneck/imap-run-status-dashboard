@@ -16,6 +16,8 @@ query AssetPartitionHistory(
         results {
           __typename
           ... on FailedToMaterializeEvent {
+            runId
+            stepKey
             partition
             timestamp
             materializationFailureType
@@ -29,6 +31,8 @@ query AssetPartitionHistory(
             }
           }
           ... on ObservationEvent {
+            runId
+            stepKey
             partition
             timestamp
             metadataEntries {

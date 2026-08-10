@@ -22,8 +22,10 @@ from demo_api import client_headers, dagster_ui_url, graphql_url
 from partition_classifier import (
     PartitionCategory,
     get_native_partition_categories,
-    get_skipped_partition_details,
+    get_partition_failure_details,
 )
+
+from query_app.event_identity import make_attempt_id, make_event_id
 
 from .partition_time import partition_overlaps_window
 
@@ -54,6 +56,11 @@ class AssetStatusRow(TypedDict):
     partition_url: str
     status_url: str
     updated_in_window: bool
+    attempt_id: str | None
+    event_id: str | None
+    run_id: str | None
+    event_type: str | None
+    step_key: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +78,11 @@ class _ActivityRow:
     timestamp: str
     sort_timestamp: float
     status: str
+    attempt_id: str | None = None
+    event_id: str | None = None
+    run_id: str | None = None
+    event_type: str | None = None
+    step_key: str | None = None
     updated_in_window: bool = True
     skip_reason: str = ""
     missing_files: str = ""
@@ -114,6 +126,7 @@ class DagsterAssetsDataSource:
         total_started = perf_counter()
         since = start.timestamp()
         until = end.timestamp()
+        dagster_source = graphql_url()
         asset_paths = frozenset(asset.path for asset in assets)
         latest: dict[tuple[tuple[str, ...], str], _ActivityRow] = {}
         run_pages = 0
@@ -186,6 +199,7 @@ class DagsterAssetsDataSource:
                             partition,
                             window_start=since,
                             window_end=until,
+                            dagster_source=dagster_source,
                         )
                         if activity is not None:
                             terminal_keys.add((activity.asset_path, activity.partition))
@@ -222,6 +236,13 @@ class DagsterAssetsDataSource:
                                     timestamp=_format_unix_seconds(updated),
                                     sort_timestamp=updated,
                                     status=inferred_status,
+                                    attempt_id=make_attempt_id(
+                                        dagster_source=dagster_source,
+                                        run_id=run_record.run_id,
+                                        asset_path=path,
+                                        partition=partition,
+                                    ),
+                                    run_id=run_record.run_id,
                                     updated_in_window=since <= updated <= until,
                                 ),
                                 asset_paths,
@@ -252,7 +273,12 @@ class DagsterAssetsDataSource:
             elif overlapping_keys:
                 _reconcile_native_statuses(client, latest, keys=overlapping_keys)
             if overlapping_keys:
-                _reconcile_skipped_statuses(client, latest, overlapping_keys)
+                _reconcile_partition_events(
+                    client,
+                    latest,
+                    overlapping_keys,
+                    dagster_source=dagster_source,
+                )
             reconcile_elapsed = perf_counter() - reconcile_started
 
         logger.info(
@@ -335,6 +361,7 @@ def _activity_from_event(
     *,
     window_start: float,
     window_end: float,
+    dagster_source: str,
 ) -> _ActivityRow | None:
     typename = getattr(event, "typename__", "")
     if typename not in {
@@ -352,6 +379,12 @@ def _activity_from_event(
     status = "materialized"
     reason = ""
     missing_files = ""
+    attempt_id = make_attempt_id(
+        dagster_source=dagster_source,
+        run_id=event.run_id,
+        asset_path=asset_key.path,
+        partition=partition,
+    )
 
     if typename == "FailedToMaterializeEvent":
         status = (
@@ -380,6 +413,16 @@ def _activity_from_event(
         timestamp=_format_dagster_timestamp(timestamp),
         sort_timestamp=float(timestamp) / 1_000,
         status=status,
+        attempt_id=attempt_id,
+        event_id=make_event_id(
+            attempt_id=attempt_id,
+            event_type=typename,
+            timestamp=timestamp,
+            step_key=event.step_key,
+        ),
+        run_id=event.run_id,
+        event_type=typename,
+        step_key=event.step_key,
         updated_in_window=window_start <= float(timestamp) / 1_000 <= window_end,
         skip_reason=reason,
         missing_files=missing_files,
@@ -443,6 +486,11 @@ def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusR
         "partition_url": partition_url,
         "status_url": f"{asset_url}?{urlencode(status_query)}",
         "updated_in_window": activity.updated_in_window,
+        "attempt_id": activity.attempt_id,
+        "event_id": activity.event_id,
+        "run_id": activity.run_id,
+        "event_type": activity.event_type,
+        "step_key": activity.step_key,
     }
 
 
@@ -477,41 +525,75 @@ def _reconcile_native_statuses(
                 timestamp=row.timestamp,
                 sort_timestamp=row.sort_timestamp,
                 status=native_status,
+                attempt_id=row.attempt_id,
+                event_id=row.event_id,
+                run_id=row.run_id,
+                event_type=row.event_type,
+                step_key=row.step_key,
                 updated_in_window=row.updated_in_window,
                 skip_reason="",
                 missing_files="",
             )
 
 
-def _reconcile_skipped_statuses(
+def _reconcile_partition_events(
     client: DagsterGraphQLClient,
     rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
     keys: set[tuple[tuple[str, ...], str]],
+    *,
+    dagster_source: str,
 ) -> None:
-    """Recover app-specific skipped state for overlapping unmaterialized keys."""
+    """Resolve backing failure/skip events for overlapping partition statuses."""
     for asset_path in {asset_path for asset_path, _partition in keys}:
         candidates = [
             partition
             for (row_asset_path, partition), row in rows.items()
             if (row_asset_path, partition) in keys
             and row_asset_path == asset_path
-            and row.status == PartitionCategory.NOT_RUN.value
+            and row.status
+            in {PartitionCategory.NOT_RUN.value, PartitionCategory.FAILED.value}
         ]
-        for partition, detail in get_skipped_partition_details(
+        for partition, detail in get_partition_failure_details(
             client, asset_path, candidates
         ).items():
             key = (asset_path, partition)
             existing = rows[key]
+            if existing.status == PartitionCategory.NOT_RUN.value and not detail.skipped:
+                continue
+            if existing.status == PartitionCategory.FAILED.value and detail.skipped:
+                continue
             metadata = dict(detail.metadata)
+            attempt_id = make_attempt_id(
+                dagster_source=dagster_source,
+                run_id=detail.run_id,
+                asset_path=asset_path,
+                partition=partition,
+            )
             rows[key] = _ActivityRow(
                 asset_path=asset_path,
                 partition=partition,
                 timestamp=_format_dagster_timestamp(detail.timestamp),
                 sort_timestamp=_dagster_timestamp_sort_key(detail.timestamp),
-                status=PartitionCategory.SKIPPED.value,
+                status=(
+                    PartitionCategory.SKIPPED.value
+                    if detail.skipped
+                    else PartitionCategory.FAILED.value
+                ),
+                attempt_id=attempt_id,
+                event_id=make_event_id(
+                    attempt_id=attempt_id,
+                    event_type=detail.event_type,
+                    timestamp=detail.timestamp,
+                    step_key=detail.step_key,
+                ),
+                run_id=detail.run_id,
+                event_type=detail.event_type,
+                step_key=detail.step_key,
                 updated_in_window=existing.updated_in_window,
-                skip_reason=detail.reason,
-                missing_files=metadata.get("missing_files", ""),
+                skip_reason=detail.reason if detail.skipped else "",
+                missing_files=(
+                    metadata.get("missing_files", "") if detail.skipped else ""
+                ),
             )
 
 
