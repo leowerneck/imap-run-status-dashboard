@@ -163,36 +163,6 @@ class StatusSummary(UIElem):
 FilterValue = str | tuple[str, ...]
 
 
-class ActiveFiltersBar(UIElem):
-    """Always-visible representation of the filters shared by both views."""
-
-    def __init__(self, on_clear: Callable[[str], None]) -> None:
-        self.on_clear = on_clear
-
-    def render(self) -> None:
-        self.container = ui.row().classes("w-full items-center gap-2 flex-wrap")
-        self.update({})
-
-    def update(self, filters: dict[str, tuple[str, FilterValue]]) -> None:
-        self.container.clear()
-        with self.container:
-            ui.label("Active filters").classes("text-sm font-medium text-slate-600")
-            if not filters:
-                ui.label("None").classes("text-sm text-slate-400")
-                return
-            labels = {
-                str(column["name"]): str(column["label"])
-                for column in AssetsStatusTable.COLUMNS
-            }
-            for column, (mode, value) in filters.items():
-                display = ", ".join(value) if isinstance(value, tuple) else value
-                ui.button(
-                    f"{labels.get(column, column)}: {display}",
-                    icon="close",
-                    on_click=lambda _event, name=column: self.on_clear(name),
-                ).props("outline no-caps dense")
-
-
 class ColumnMenu(UIElem):
     """Reusable NiceGUI controls for sorting and filtering one table column."""
 
@@ -1173,9 +1143,6 @@ class AssetsStatusView(UIElem):
                 on_change=self._on_status_filter_change,
                 visible_statuses=set(self.settings.visible_statuses),
             ).build()
-            self.active_filters = ActiveFiltersBar(
-                on_clear=self._clear_shared_filter,
-            ).build()
             self.table = AssetsStatusTable(
                 on_metadata_change=self._on_metadata_change,
                 on_settings_change=self._on_table_settings_change,
@@ -1196,7 +1163,6 @@ class AssetsStatusView(UIElem):
             ).build()
             self.summary_table.restore_settings(self.settings)
             self.summary_table.set_shared_filters(self.table.column_filters)
-            self.active_filters.update(self.table.column_filters)
             self._apply_view_visibility()
             self.start_dialog = DateTimePickerDialog(
                 title="Custom start date",
@@ -1314,7 +1280,6 @@ class AssetsStatusView(UIElem):
             self.table.rows_in_timestamp_scope(),
             self.table.rows_allowed_by_column_filters(),
         )
-        self.active_filters.update(self.table.column_filters)
         self.summary_table.set_shared_filters(self.table.column_filters)
         self.summary_table.set_source_rows(self.table.visible_rows())
 
