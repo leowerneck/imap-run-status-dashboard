@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from itertools import islice
+import logging
 from typing import Protocol
 
 from dagster_graphql_client import AssetKeyInput, DagsterGraphQLClient
@@ -31,6 +32,8 @@ from dagster_graphql_client.enums import (
 DEFAULT_HISTORY_PAGE_SIZE = 1_000
 DEFAULT_HISTORY_PARTITION_BATCH_SIZE = 500
 DEFAULT_ASSET_STATE_BATCH_SIZE = 500
+
+logger = logging.getLogger("uvicorn.error.query_app.partition_classifier")
 
 
 class PartitionCategory(StrEnum):
@@ -311,9 +314,16 @@ def _native_partition_categories(
         & categories[PartitionCategory.FAILED]
     )
     if overlaps:
-        raise PartitionClassificationError(
-            f"Dagster returned overlapping native statuses for: {sorted(overlaps)!r}"
+        logger.debug(
+            "Normalizing %d overlapping native partition statuses for asset %s",
+            len(overlaps),
+            " / ".join(node.asset_key.path),
         )
+        materializing = categories[PartitionCategory.MATERIALIZING]
+        failed = categories[PartitionCategory.FAILED]
+        materialized = categories[PartitionCategory.MATERIALIZED]
+        failed.difference_update(materializing)
+        materialized.difference_update(materializing | failed)
     return categories
 
 
