@@ -1,5 +1,7 @@
 # imap-run-status-dashboard
 
+A dashboard to query the Dagster API and display the status of IMAP processing runs.
+
 ## Quick start
 
 Configure environment variables for the Dagster endpoint
