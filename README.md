@@ -6,6 +6,8 @@ A dashboard to query the Dagster API and display the status of IMAP processing r
 
 Configure environment variables for the Dagster endpoint
 and local application database.
+It should be enough to set only `DAGSTER_BASE_URL` and `QUERY_APP_DB_SUFFIX`
+to get started.
 
 `DAGSTER_BASE_URL` is used for both GraphQL requests and links back to the
 Dagster UI. Alternatively, set `DAGSTER_GRAPHQL_URL` to the complete GraphQL
