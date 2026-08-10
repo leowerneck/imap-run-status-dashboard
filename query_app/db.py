@@ -8,7 +8,9 @@ from sqlmodel import SQLModel, create_engine
 from query_app import models as _models  # noqa: F401
 
 
-DEFAULT_DATABASE_PATH = Path("app/query_app.db")
+DB_SUFFIX = os.getenv("QUERY_APP_DB_SUFFIX", "")
+suffix = f"_{DB_SUFFIX}" if DB_SUFFIX else ""
+DEFAULT_DATABASE_PATH = Path(f"app/query_app{suffix}.db")
 DEFAULT_DATABASE_URL = f"sqlite:///{DEFAULT_DATABASE_PATH.as_posix()}"
 DATABASE_URL = os.getenv("QUERY_APP_DB_URL", DEFAULT_DATABASE_URL)
 
