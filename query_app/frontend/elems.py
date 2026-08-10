@@ -722,6 +722,7 @@ class AssetsStatusSummaryTable(UIElem):
         {"name": "instrument", "label": "Instrument", "field": "instrument"},
         {"name": "data_level", "label": "Data level", "field": "data_level"},
         {"name": "descriptor", "label": "Descriptor", "field": "descriptor"},
+        {"name": "missing_file", "label": "Missing file", "field": "missing_file"},
         {"name": "materialized", "label": "Materialized", "field": "materialized"},
         {"name": "materializing", "label": "Materializing", "field": "materializing"},
         {"name": "failed", "label": "Failed", "field": "failed"},

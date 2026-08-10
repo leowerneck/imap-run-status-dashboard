@@ -82,6 +82,7 @@ class AppSettingsState(BaseModel):
         "instrument",
         "data_level",
         "descriptor",
+        "missing_file",
         "materialized",
         "materializing",
         "failed",
@@ -91,9 +92,14 @@ class AppSettingsState(BaseModel):
     ] = "instrument"
     summary_sort_descending: bool = False
     summary_group_dimensions: list[
-        Literal["instrument", "data_level", "descriptor"]
+        Literal["instrument", "data_level", "descriptor", "missing_file"]
     ] = PydanticField(
-        default_factory=lambda: ["instrument", "data_level", "descriptor"]
+        default_factory=lambda: [
+            "instrument",
+            "data_level",
+            "descriptor",
+            "missing_file",
+        ]
     )
 
 

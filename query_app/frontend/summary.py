@@ -7,7 +7,7 @@ from typing import TypedDict
 from .data import AssetStatusRow
 
 
-SUMMARY_DIMENSIONS = ("instrument", "data_level", "descriptor")
+SUMMARY_DIMENSIONS = ("instrument", "data_level", "descriptor", "missing_file")
 SUMMARY_STATUSES = (
     "materialized",
     "materializing",
@@ -23,6 +23,7 @@ class SummaryRow(TypedDict):
     instrument: str | None
     data_level: str | None
     descriptor: str
+    missing_file: str
     materialized: int
     materializing: int
     failed: int
@@ -44,22 +45,26 @@ def summarize_status_rows(
     enabled_dimensions: set[str],
 ) -> list[SummaryRow]:
     """Count statuses for each enabled asset-name dimension."""
-    grouped: dict[tuple[str | None, str | None, str | None], Counter[str]] = {}
+    grouped: dict[
+        tuple[str | None, str | None, str | None, str | None], Counter[str]
+    ] = {}
     for row in rows:
         instrument, data_level, descriptor = parse_asset_name(row["asset"])
-        values: tuple[str | None, str | None, str | None] = (
+        values: tuple[str | None, str | None, str | None, str | None] = (
             instrument if "instrument" in enabled_dimensions else None,
             data_level if "data_level" in enabled_dimensions else None,
             descriptor if "descriptor" in enabled_dimensions else None,
+            row["missing_file"] if "missing_file" in enabled_dimensions else None,
         )
         grouped.setdefault(values, Counter())[row["status"]] += 1
 
     result: list[SummaryRow] = []
-    for (instrument, data_level, descriptor), counts in grouped.items():
+    for (instrument, data_level, descriptor, missing_file), counts in grouped.items():
         labels = tuple(value if value is not None else "All" for value in (
             instrument,
             data_level,
             descriptor,
+            missing_file,
         ))
         result.append(
             {
@@ -67,6 +72,7 @@ def summarize_status_rows(
                 "instrument": instrument,
                 "data_level": data_level,
                 "descriptor": descriptor or "",
+                "missing_file": missing_file or "",
                 "materialized": counts["materialized"],
                 "materializing": counts["materializing"],
                 "failed": counts["failed"],
