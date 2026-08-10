@@ -16,9 +16,11 @@ from dagster_graphql_client.asset_partition_history import (
 )
 from dagster_graphql_client.asset_partition_state import (
     AssetPartitionStateAssetNodeOrErrorAssetNode as AssetNode,
-    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesDefaultPartitionStatuses as DefaultStatuses,
     AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesMultiPartitionStatuses as MultiStatuses,
-    AssetPartitionStateAssetNodeOrErrorAssetNodeAssetPartitionStatusesTimePartitionStatuses as TimeStatuses,
+)
+from dagster_graphql_client.asset_partition_states import (
+    AssetPartitionStatesAssetNodes as BatchAssetNode,
+    AssetPartitionStatesAssetNodesAssetPartitionStatusesMultiPartitionStatuses as BatchMultiStatuses,
 )
 from dagster_graphql_client.enums import (
     AssetMaterializationFailureType,
@@ -28,6 +30,7 @@ from dagster_graphql_client.enums import (
 
 DEFAULT_HISTORY_PAGE_SIZE = 1_000
 DEFAULT_HISTORY_PARTITION_BATCH_SIZE = 500
+DEFAULT_ASSET_STATE_BATCH_SIZE = 500
 
 
 class PartitionCategory(StrEnum):
@@ -180,6 +183,29 @@ def get_native_partition_categories(
     return _native_partition_categories(result)
 
 
+def get_native_partition_categories_batch(
+    client: DagsterGraphQLClient,
+    asset_keys: Iterable[Sequence[str]],
+    *,
+    batch_size: int = DEFAULT_ASSET_STATE_BATCH_SIZE,
+) -> dict[tuple[str, ...], dict[PartitionCategory, set[str]]]:
+    """Return native partition states using batched ``assetNodes`` queries."""
+    if batch_size < 1:
+        raise ValueError("Asset state batch size must be positive")
+    result: dict[tuple[str, ...], dict[PartitionCategory, set[str]]] = {}
+    for batch in _batched(asset_keys, batch_size):
+        nodes = client.asset_partition_states(
+            asset_keys=[AssetKeyInput(path=list(path)) for path in batch]
+        ).asset_nodes
+        result.update(
+            {
+                tuple(node.asset_key.path): _native_partition_categories(node)
+                for node in nodes
+            }
+        )
+    return result
+
+
 def get_skipped_partition_details(
     client: DagsterGraphQLClient,
     asset_key: Sequence[str],
@@ -250,7 +276,7 @@ def get_partition_failure_details(
 
 
 def _native_partition_categories(
-    node: AssetNode,
+    node: AssetNode | BatchAssetNode,
 ) -> dict[PartitionCategory, set[str]]:
     categories = {
         PartitionCategory.MATERIALIZED: set[str](),
@@ -259,9 +285,9 @@ def _native_partition_categories(
     }
     statuses = node.asset_partition_statuses
 
-    if isinstance(statuses, DefaultStatuses):
+    if statuses.typename__ == "DefaultPartitionStatuses":
         _merge_default_statuses(categories, statuses)
-    elif isinstance(statuses, TimeStatuses):
+    elif statuses.typename__ == "TimePartitionStatuses":
         for status_range in statuses.ranges:
             category = _category_for_range_status(status_range.status)
             categories[category].update(
@@ -269,7 +295,7 @@ def _native_partition_categories(
                     node.partition_keys, status_range.start_key, status_range.end_key
                 )
             )
-    elif isinstance(statuses, MultiStatuses):
+    elif statuses.typename__ == "MultiPartitionStatuses":
         _merge_multi_statuses(categories, node, statuses)
     else:  # pragma: no cover - generated union makes this defensive only
         raise PartitionClassificationError(
@@ -303,8 +329,8 @@ def _merge_default_statuses(
 
 def _merge_multi_statuses(
     categories: dict[PartitionCategory, set[str]],
-    node: AssetNode,
-    statuses: MultiStatuses,
+    node: AssetNode | BatchAssetNode,
+    statuses: MultiStatuses | BatchMultiStatuses,
 ) -> None:
     dimensions = {
         dimension.name: dimension.partition_keys

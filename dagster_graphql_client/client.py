@@ -3,6 +3,7 @@ from typing import Any, Optional, Union
 from .all_asset_definitions import AllAssetDefinitions
 from .asset_partition_history import AssetPartitionHistory
 from .asset_partition_state import AssetPartitionState
+from .asset_partition_states import AssetPartitionStates
 from .asset_records import AssetRecords
 from .asset_status import AssetStatus
 from .base_client import BaseClient
@@ -192,6 +193,78 @@ class DagsterGraphQLClient(BaseClient):
         )
         data = self.get_data(response)
         return AssetPartitionState.model_validate(data)
+
+    def asset_partition_states(
+        self, asset_keys: list[AssetKeyInput], **kwargs: Any
+    ) -> AssetPartitionStates:
+        query = gql("""
+            query AssetPartitionStates($assetKeys: [AssetKeyInput!]!) {
+              assetNodes(assetKeys: $assetKeys) {
+                assetKey {
+                  path
+                }
+                partitionKeys
+                partitionDefinition {
+                  dimensionTypes {
+                    name
+                    isPrimaryDimension
+                  }
+                }
+                partitionKeysByDimension {
+                  name
+                  partitionKeys
+                }
+                assetPartitionStatuses {
+                  __typename
+                  ... on DefaultPartitionStatuses {
+                    materializedPartitions
+                    materializingPartitions
+                    failedPartitions
+                    unmaterializedPartitions
+                  }
+                  ... on TimePartitionStatuses {
+                    ranges {
+                      startKey
+                      endKey
+                      status
+                    }
+                  }
+                  ... on MultiPartitionStatuses {
+                    primaryDimensionName
+                    ranges {
+                      primaryDimStartKey
+                      primaryDimEndKey
+                      secondaryDim {
+                        __typename
+                        ... on DefaultPartitionStatuses {
+                          materializedPartitions
+                          materializingPartitions
+                          failedPartitions
+                          unmaterializedPartitions
+                        }
+                        ... on TimePartitionStatuses {
+                          ranges {
+                            startKey
+                            endKey
+                            status
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {"assetKeys": asset_keys}
+        response = self.execute(
+            query=query,
+            operation_name="AssetPartitionStates",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return AssetPartitionStates.model_validate(data)
 
     def asset_records(
         self, limit: int, cursor: Union[Optional[str], UnsetType] = UNSET, **kwargs: Any

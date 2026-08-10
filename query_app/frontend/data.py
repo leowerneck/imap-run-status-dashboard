@@ -26,7 +26,7 @@ from dagster_graphql_client.run_asset_activity import (
 from demo_api import client_headers, dagster_ui_url, graphql_url
 from partition_classifier import (
     PartitionCategory,
-    get_native_partition_categories,
+    get_native_partition_categories_batch,
     get_partition_failure_details,
 )
 
@@ -142,19 +142,23 @@ class DagsterAssetsDataSource:
         run_pages = 0
         runs = 0
         event_pages = 0
-        overlapping_keys = (
-            {
-                (asset.path, partition)
-                for asset in assets
-                for partition in asset.partition_keys
-                if partition_overlaps_window(
-                    partition,
-                    window_start=start,
-                    window_end=end,
-                )
-            }
+        partition_filter_started = perf_counter()
+        overlapping_keys, unique_partition_count, matching_partition_count = (
+            _overlapping_asset_partition_keys(
+                assets,
+                window_start=start,
+                window_end=end,
+            )
             if include_partition_ranges
-            else set()
+            else (set(), 0, 0)
+        )
+        logger.info(
+            "Dagster timing: partition-name filtering %.3fs "
+            "(%d unique names, %d matching names, %d asset/partition pairs)",
+            perf_counter() - partition_filter_started,
+            unique_partition_count,
+            matching_partition_count,
+            len(overlapping_keys),
         )
         activity_started = perf_counter()
         with self._client() as client:
@@ -263,18 +267,18 @@ class DagsterAssetsDataSource:
                     break
                 cursor = next_cursor
 
+            not_run_count = 0
             for asset_path, partition in overlapping_keys:
-                latest.setdefault(
-                    (asset_path, partition),
-                    _ActivityRow(
+                if (asset_path, partition) not in latest:
+                    not_run_count += 1
+                    latest[(asset_path, partition)] = _ActivityRow(
                         asset_path=asset_path,
                         partition=partition,
                         timestamp="",
                         sort_timestamp=float("-inf"),
                         status="not-run",
                         updated_in_window=False,
-                    ),
-                )
+                    )
 
             activity_elapsed = perf_counter() - activity_started
             reconcile_started = perf_counter()
@@ -312,36 +316,12 @@ class DagsterAssetsDataSource:
             len({asset_path for asset_path, _partition in latest}),
         )
 
-        synthesis_started = perf_counter()
-        not_run_count = 0
-        for asset in assets:
-            expected_partitions = (
-                asset.partition_keys if asset.is_partitioned else ("",)
-            )
-            for partition in expected_partitions:
-                key = (asset.path, partition)
-                if key not in latest:
-                    not_run_count += 1
-                latest.setdefault(
-                    key,
-                    _ActivityRow(
-                        asset_path=asset.path,
-                        partition=partition,
-                        timestamp="",
-                        sort_timestamp=float("-inf"),
-                        status="not-run",
-                        updated_in_window=False,
-                    ),
-                )
-        synthesis_elapsed = perf_counter() - synthesis_started
-
         serialization_started = perf_counter()
         ui_url = dagster_ui_url()
         result = [_row_from_activity(row, ui_url) for row in latest.values()]
         serialization_elapsed = perf_counter() - serialization_started
         logger.info(
-            "Dagster timing: not-run synthesis %.3fs (%d rows added)",
-            synthesis_elapsed,
+            "Dagster timing: in-range not-run synthesis (%d rows added)",
             not_run_count,
         )
         logger.info(
@@ -356,6 +336,35 @@ class DagsterAssetsDataSource:
     @staticmethod
     def _client() -> DagsterGraphQLClient:
         return DagsterGraphQLClient(url=graphql_url(), headers=client_headers())
+
+
+def _overlapping_asset_partition_keys(
+    assets: tuple[AssetOption, ...],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+) -> tuple[set[tuple[tuple[str, ...], str]], int, int]:
+    """Parse each unique partition name once, retaining its actual asset owners."""
+    owners: dict[str, list[tuple[str, ...]]] = {}
+    for asset in assets:
+        for partition in asset.partition_keys:
+            owners.setdefault(partition, []).append(asset.path)
+
+    matching_names = {
+        partition
+        for partition in owners
+        if partition_overlaps_window(
+            partition,
+            window_start=window_start,
+            window_end=window_end,
+        )
+    }
+    keys = {
+        (asset_path, partition)
+        for partition in matching_names
+        for asset_path in owners[partition]
+    }
+    return keys, len(owners), len(matching_names)
 
 
 def _format_dagster_timestamp(value: str) -> str:
@@ -522,8 +531,11 @@ def _reconcile_native_statuses(
 ) -> None:
     """Replace event heuristics with Dagster's current native status where known."""
     target_keys = set(rows) if keys is None else keys
-    for asset_path in {asset_path for asset_path, _partition in target_keys}:
-        native = get_native_partition_categories(client, asset_path)
+    native_by_asset = get_native_partition_categories_batch(
+        client,
+        {asset_path for asset_path, _partition in target_keys},
+    )
+    for asset_path, native in native_by_asset.items():
         status_by_partition = {
             partition: category.value
             for category in (
