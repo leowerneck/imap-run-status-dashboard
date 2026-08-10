@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterable
 from typing import TypedDict
 
-from .data import AssetStatusRow
+from .data import AssetStatusRow, parse_asset_name
 
 
 SUMMARY_DIMENSIONS = ("instrument", "data_level", "descriptor", "missing_file")
@@ -30,14 +30,6 @@ class SummaryRow(TypedDict):
     skipped: int
     not_run: int
     not_found: int
-
-
-def parse_asset_name(asset: str) -> tuple[str | None, str | None, str]:
-    """Parse ``instrument_datalevel_descriptor`` asset names."""
-    parts = asset.split("_", 2)
-    if len(parts) != 3 or not all(parts):
-        return None, None, asset
-    return parts[0], parts[1], parts[2]
 
 
 def summarize_status_rows(

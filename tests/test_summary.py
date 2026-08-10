@@ -1,6 +1,7 @@
 from unittest import TestCase
 
-from query_app.frontend.summary import parse_asset_name, summarize_status_rows
+from query_app.frontend.data import parse_asset_name
+from query_app.frontend.summary import summarize_status_rows
 
 
 class SummaryTests(TestCase):

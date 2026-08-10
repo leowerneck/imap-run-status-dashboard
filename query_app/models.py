@@ -34,6 +34,9 @@ class AppSettingsState(BaseModel):
     sort_column: Literal[
         "",
         "asset",
+        "instrument",
+        "data_level",
+        "descriptor",
         "partition",
         "update_timestamp",
         "status",
@@ -42,7 +45,7 @@ class AppSettingsState(BaseModel):
         "skip_reason",
         "missing_file",
         "missing_files",
-    ] = "asset"
+    ] = "instrument"
     sort_descending: bool = False
     visible_statuses: list[StatusName] = PydanticField(
         default_factory=lambda: [

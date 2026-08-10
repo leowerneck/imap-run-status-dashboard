@@ -333,7 +333,24 @@ class ColumnMenu(UIElem):
 
 class AssetsStatusTable(UIElem):
     COLUMNS = [
-        {"name": "asset", "label": "Asset", "field": "asset", "sortable": True},
+        {
+            "name": "instrument",
+            "label": "Instrument",
+            "field": "instrument",
+            "sortable": True,
+        },
+        {
+            "name": "data_level",
+            "label": "Data level",
+            "field": "data_level",
+            "sortable": True,
+        },
+        {
+            "name": "descriptor",
+            "label": "Descriptor",
+            "field": "descriptor",
+            "sortable": True,
+        },
         {
             "name": "partition",
             "label": "Partition",
@@ -384,14 +401,14 @@ class AssetsStatusTable(UIElem):
         self.window_start: datetime | None = None
         self.window_end: datetime | None = None
         self.column_filters: dict[str, tuple[str, FilterValue]] = {}
-        self.sort_column = "asset"
+        self.sort_column = "instrument"
         self.sort_descending = False
         self.columns = [
             {
                 **column,
                 "sortable": False,
                 "filter_value": "",
-                "sort_direction": "asc" if column["name"] == "asset" else "",
+                "sort_direction": "asc" if column["name"] == "instrument" else "",
             }
             for column in self.COLUMNS
         ]
@@ -405,7 +422,7 @@ class AssetsStatusTable(UIElem):
             columns=self.columns,
             rows=[],
             row_key="row_id",
-            pagination={"rowsPerPage": 25, "sortBy": "asset"},
+            pagination={"rowsPerPage": 25, "sortBy": "instrument"},
         ).classes("w-full shadow-none border rounded-lg")
         self.table.props("flat bordered separator=horizontal wrap-cells")
         self.table.add_slot(
@@ -437,19 +454,6 @@ class AssetsStatusTable(UIElem):
         )
         self.table.on("header-click", self._on_header_click)
         self.table.on("metadata-change", self.on_metadata_change)
-        self.table.add_slot(
-            "body-cell-asset",
-            """
-            <q-td :props="props">
-              <a
-                :href="props.row.asset_url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-blue-700 hover:text-blue-900 hover:underline"
-              >{{ props.value }}</a>
-            </q-td>
-            """,
-        )
         self.table.add_slot(
             "body-cell-partition",
             """
@@ -687,7 +691,12 @@ class AssetsStatusTable(UIElem):
             for column, item in settings.column_filters.items()
             if any(definition["name"] == column for definition in self.COLUMNS)
         }
-        self.sort_column = settings.sort_column
+        available_columns = {str(column["name"]) for column in self.COLUMNS}
+        self.sort_column = (
+            settings.sort_column
+            if settings.sort_column in available_columns
+            else "instrument"
+        )
         self.sort_descending = settings.sort_descending
         pagination = dict(self.table.pagination)
         pagination["sortBy"] = self.sort_column or None

@@ -56,6 +56,9 @@ ACTIVE_RUN_STATUSES = {
 class AssetStatusRow(TypedDict):
     row_id: str
     asset: str
+    instrument: str | None
+    data_level: str | None
+    descriptor: str
     partition: str
     update_timestamp: str
     status: str
@@ -474,6 +477,14 @@ def parse_missing_file(value: str) -> str:
     return ""
 
 
+def parse_asset_name(asset: str) -> tuple[str | None, str | None, str]:
+    """Parse ``instrument_datalevel_descriptor`` asset names."""
+    parts = asset.split("_", 2)
+    if len(parts) != 3 or not all(parts):
+        return None, None, asset
+    return parts[0], parts[1], parts[2]
+
+
 def _keep_latest(
     rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
     candidate: _ActivityRow,
@@ -506,6 +517,7 @@ def _keep_latest(
 
 def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusRow:
     asset = " / ".join(activity.asset_path)
+    instrument, data_level, descriptor = parse_asset_name(asset)
     asset_route = "/".join(quote(segment, safe="") for segment in activity.asset_path)
     asset_url = f"{ui_base_url}/assets/{asset_route}"
     partition_query = {"view": "partitions"}
@@ -518,6 +530,9 @@ def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusR
     return {
         "row_id": f"{asset}\0{activity.partition}",
         "asset": asset,
+        "instrument": instrument,
+        "data_level": data_level,
+        "descriptor": descriptor,
         "partition": activity.partition,
         "update_timestamp": activity.timestamp,
         "status": activity.status,
