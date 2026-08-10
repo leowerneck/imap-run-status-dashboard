@@ -88,10 +88,10 @@ class StatusFilterCard(UIElem):
         self.card.on("click", self._toggle)
         with self.card:
             ui.label(self.status).classes("text-xs uppercase tracking-wide")
-            self.count_label = ui.label("0").classes("text-2xl font-semibold")
+            self.count_label = ui.label("0 / 0").classes("text-2xl font-semibold")
 
-    def set_count(self, count: int) -> None:
-        self.count_label.set_text(str(count))
+    def set_count(self, shown: int, total: int) -> None:
+        self.count_label.set_text(f"{shown:,} / {total:,}")
 
     def _toggle(self) -> None:
         self.active = not self.active
@@ -126,12 +126,19 @@ class StatusSummary(UIElem):
                     status, self._status_toggled
                 ).build()
 
-    def update(self, rows: list[AssetStatusRow]) -> None:
-        counts = {status: 0 for status in self.STATUSES}
+    def update(
+        self,
+        rows: list[AssetStatusRow],
+        shown_rows: list[AssetStatusRow],
+    ) -> None:
+        totals = {status: 0 for status in self.STATUSES}
+        shown = {status: 0 for status in self.STATUSES}
         for row in rows:
-            counts[row["status"]] += 1
+            totals[row["status"]] += 1
+        for row in shown_rows:
+            shown[row["status"]] += 1
         for status, card in self.cards.items():
-            card.set_count(counts[status])
+            card.set_count(shown[status], totals[status])
 
     def _status_toggled(self, _status: str) -> None:
         self.on_change({status for status, card in self.cards.items() if card.active})
@@ -322,8 +329,14 @@ class AssetsStatusTable(UIElem):
         },
     ]
 
-    def __init__(self, on_metadata_change: Callable[..., object]) -> None:
+    def __init__(
+        self,
+        *,
+        on_metadata_change: Callable[..., object],
+        on_filter_change: Callable[[], None],
+    ) -> None:
         self.on_metadata_change = on_metadata_change
+        self.on_filter_change = on_filter_change
         self.table: Table
         self.all_rows: list[AssetStatusRow] = []
         self.show_unpartitioned_assets = False
@@ -497,6 +510,7 @@ class AssetsStatusTable(UIElem):
                     row["notes"] = value
                 break
         self._apply_filters()
+        self.on_filter_change()
 
     def refresh(self) -> None:
         """Restore rendered values from the current row models."""
@@ -525,6 +539,14 @@ class AssetsStatusTable(UIElem):
             for row in self.all_rows
             if self._matches_unpartitioned_filter(row)
             and self._matches_timestamp_filter(row)
+        ]
+
+    def rows_allowed_by_column_filters(self) -> list[AssetStatusRow]:
+        """Return scoped rows which would show if their status badge were active."""
+        return [
+            row
+            for row in self.rows_in_timestamp_scope()
+            if self._matches_column_filters(row)
         ]
 
     def _apply_filters(self) -> None:
@@ -587,11 +609,13 @@ class AssetsStatusTable(UIElem):
         self.column_filters[column] = (mode, value)
         self._refresh_column_metadata()
         self._apply_filters()
+        self.on_filter_change()
 
     def _clear_column_filter(self, column: str) -> None:
         self.column_filters.pop(column, None)
         self._refresh_column_metadata()
         self._apply_filters()
+        self.on_filter_change()
 
     def _set_sort(self, column: str, descending: bool) -> None:
         self.sort_column = column
@@ -845,7 +869,8 @@ class AssetsStatusView(UIElem):
                 on_change=self._on_status_filter_change
             ).build()
             self.table = AssetsStatusTable(
-                on_metadata_change=self._on_metadata_change
+                on_metadata_change=self._on_metadata_change,
+                on_filter_change=self._update_summary,
             ).build()
             self.start_dialog = DateTimePickerDialog(
                 title="Custom start date",
@@ -923,7 +948,13 @@ class AssetsStatusView(UIElem):
         self.table.set_show_unpartitioned_assets(
             getattr(event, "value", "hide") == "show"
         )
-        self.summary.update(self.table.rows_in_timestamp_scope())
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        self.summary.update(
+            self.table.rows_in_timestamp_scope(),
+            self.table.rows_allowed_by_column_filters(),
+        )
 
     async def _on_metadata_change(self, event: GenericEventArguments) -> None:
         attempt_id = event.args.get("attempt_id")
@@ -1031,7 +1062,7 @@ class AssetsStatusView(UIElem):
             data_elapsed = perf_counter() - data_started
             ui_started = perf_counter()
             self.table.set_rows(rows)
-            self.summary.update(self.table.rows_in_timestamp_scope())
+            self._update_summary()
             self.loading_label.set_text(
                 f"{len(rows):,} partitions loaded · "
                 f"{_format_status_timestamp(window_start)} to "
