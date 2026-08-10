@@ -150,6 +150,9 @@ class RunAssetActivityRunOrErrorRunEventConnectionEventsResourceInitSuccessEvent
 
 class RunAssetActivityRunOrErrorRunEventConnectionEventsRunFailureEvent(BaseModel):
     typename__: Literal["RunFailureEvent"] = Field(alias="__typename")
+    run_id: str = Field(alias="runId")
+    step_key: Optional[str] = Field(alias="stepKey")
+    timestamp: str
 
 
 class RunAssetActivityRunOrErrorRunEventConnectionEventsRunStartEvent(BaseModel):

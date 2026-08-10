@@ -54,6 +54,11 @@ query RunAssetActivity($runId: ID!, $cursor: String, $limit: Int!) {
               path
             }
           }
+          ... on RunFailureEvent {
+            runId
+            stepKey
+            timestamp
+          }
         }
         cursor
         hasMore

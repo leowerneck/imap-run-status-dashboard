@@ -10,6 +10,7 @@ from typing import Protocol
 from dagster_graphql_client import AssetKeyInput, DagsterGraphQLClient
 from dagster_graphql_client.asset_partition_history import (
     AssetPartitionHistoryAssetOrErrorAsset as HistoryAsset,
+    AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsAssetMaterializationPlannedEvent as PlannedEvent,
     AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsFailedToMaterializeEvent as FailedEvent,
     AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEvent as ObservationEvent,
     AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesTextMetadataEntry as ObservationTextMetadata,
@@ -36,6 +37,7 @@ class PartitionCategory(StrEnum):
     FAILED = "failed"
     SKIPPED = "skipped"
     NOT_RUN = "not-run"
+    NOT_FOUND = "not-found"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +64,14 @@ class PartitionFailureDetails:
 
 
 @dataclass(frozen=True, slots=True)
+class PlannedPartitionAttempt:
+    partition: str
+    run_id: str
+    step_key: str | None
+    timestamp: str
+
+
+@dataclass(frozen=True, slots=True)
 class PartitionCategories:
     asset_key: tuple[str, ...]
     materialized: tuple[str, ...]
@@ -69,6 +79,7 @@ class PartitionCategories:
     failed: tuple[str, ...]
     skipped: tuple[str, ...]
     not_run: tuple[str, ...]
+    not_found: tuple[str, ...]
     skipped_details: tuple[SkippedPartition, ...]
 
     def for_category(self, category: PartitionCategory) -> tuple[str, ...]:
@@ -79,6 +90,7 @@ class PartitionCategories:
             PartitionCategory.FAILED: self.failed,
             PartitionCategory.SKIPPED: self.skipped,
             PartitionCategory.NOT_RUN: self.not_run,
+            PartitionCategory.NOT_FOUND: self.not_found,
         }[category]
 
 
@@ -159,6 +171,7 @@ def classify_asset_partitions(
         failed=ordered(native[PartitionCategory.FAILED]),
         skipped=ordered(skipped),
         not_run=ordered(not_run),
+        not_found=(),
         skipped_details=skipped_details,
     )
 
@@ -243,6 +256,49 @@ def get_partition_failure_details(
         for partition, marker in markers.items()
         if marker.skipped or marker.event_type == "FailedToMaterializeEvent"
     }
+
+
+def get_latest_planned_partition_attempts(
+    client: DagsterGraphQLClient,
+    asset_key: Sequence[str],
+    partitions: Sequence[str],
+    *,
+    history_page_size: int = DEFAULT_HISTORY_PAGE_SIZE,
+) -> dict[str, PlannedPartitionAttempt]:
+    """Resolve each partition independently to its latest planned run."""
+    key_input = AssetKeyInput(path=list(asset_key))
+    attempts: dict[str, PlannedPartitionAttempt] = {}
+    for partition in partitions:
+        cursor: str | None = None
+        while True:
+            result = client.asset_partition_history(
+                asset_key=key_input,
+                partitions=[partition],
+                cursor=cursor,
+                limit=history_page_size,
+            ).asset_or_error
+            if not isinstance(result, HistoryAsset):
+                raise PartitionClassificationError(result.message)
+            history = result.asset_event_history
+            for event in history.results:
+                if not isinstance(event, PlannedEvent):
+                    continue
+                candidate = PlannedPartitionAttempt(
+                    partition=partition,
+                    run_id=event.run_id,
+                    step_key=event.step_key,
+                    timestamp=event.timestamp,
+                )
+                existing = attempts.get(partition)
+                if existing is None or _timestamp_sort_key(
+                    candidate.timestamp
+                ) > _timestamp_sort_key(existing.timestamp):
+                    attempts[partition] = candidate
+            next_cursor = history.cursor
+            if not history.results or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+    return attempts
 
 
 def _native_partition_categories(

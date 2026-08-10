@@ -47,7 +47,8 @@ class PageHeader(UIElem):
                 "text-3xl font-semibold text-slate-900"
             )
             ui.label(
-                "Inspect materialized, active, failed, skipped, and not-run partitions."
+                "Inspect materialized, active, failed, skipped, not-run, and "
+                "not-found partitions."
             ).classes("text-sm text-slate-500")
 
 
@@ -58,6 +59,7 @@ class StatusFilterCard(UIElem):
         "failed": "border-red-400 bg-red-50 text-red-900",
         "skipped": "border-amber-400 bg-amber-50 text-amber-900",
         "not-run": "border-slate-400 bg-slate-100 text-slate-900",
+        "not-found": "border-violet-400 bg-violet-50 text-violet-900",
     }
     BASE_CLASSES = (
         "min-w-36 px-4 py-3 shadow-none border-2 cursor-pointer "
@@ -96,7 +98,14 @@ class StatusFilterCard(UIElem):
 
 
 class StatusSummary(UIElem):
-    STATUSES = ("materialized", "materializing", "failed", "skipped", "not-run")
+    STATUSES = (
+        "materialized",
+        "materializing",
+        "failed",
+        "skipped",
+        "not-run",
+        "not-found",
+    )
 
     def __init__(self, on_change: Callable[[set[str]], None]) -> None:
         self.on_change = on_change
@@ -403,6 +412,7 @@ class AssetsStatusTable(UIElem):
                     'failed': 'negative',
                     'skipped': 'warning',
                     'not-run': 'grey-7',
+                    'not-found': 'deep-purple',
                   })[props.value]"
                   :label="props.value"
                   outline

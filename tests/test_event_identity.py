@@ -1,6 +1,6 @@
 from unittest import TestCase
 
-from query_app.event_identity import make_attempt_id, make_event_id
+from query_app.event_identity import make_attempt_id, make_event_id, make_run_event_id
 
 
 class EventIdentityTests(TestCase):
@@ -36,4 +36,23 @@ class EventIdentityTests(TestCase):
         self.assertNotEqual(
             first,
             make_event_id(event_type="ObservationEvent", timestamp="1000", **common),
+        )
+
+    def test_run_event_identity_is_shared_across_asset_attempts(self) -> None:
+        identity = make_run_event_id(
+            dagster_source="http://dagster",
+            run_id="run-1",
+            event_type="RunFailureEvent",
+            timestamp="1000",
+            step_key=None,
+        )
+        self.assertEqual(
+            identity,
+            make_run_event_id(
+                dagster_source="http://dagster/",
+                run_id="run-1",
+                event_type="RunFailureEvent",
+                timestamp="1000",
+                step_key=None,
+            ),
         )

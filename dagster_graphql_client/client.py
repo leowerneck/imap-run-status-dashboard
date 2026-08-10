@@ -55,7 +55,7 @@ class DagsterGraphQLClient(BaseClient):
                 ... on Asset {
                   assetEventHistory(
                     partitions: $partitions
-                    eventTypeSelectors: [FAILED_TO_MATERIALIZE, OBSERVATION]
+                    eventTypeSelectors: [FAILED_TO_MATERIALIZE, OBSERVATION, ASSET_MATERIALIZATION_PLANNED]
                     cursor: $cursor
                     limit: $limit
                   ) {
@@ -88,6 +88,11 @@ class DagsterGraphQLClient(BaseClient):
                             text
                           }
                         }
+                      }
+                      ... on AssetMaterializationPlannedEvent {
+                        runId
+                        stepKey
+                        timestamp
                       }
                     }
                     cursor
@@ -471,6 +476,11 @@ class DagsterGraphQLClient(BaseClient):
                         assetKey {
                           path
                         }
+                      }
+                      ... on RunFailureEvent {
+                        runId
+                        stepKey
+                        timestamp
                       }
                     }
                     cursor
