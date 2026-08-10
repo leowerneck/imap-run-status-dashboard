@@ -10,3 +10,6 @@ wheels/
 .venv
 
 .envrc
+
+# Local application database
+app/
