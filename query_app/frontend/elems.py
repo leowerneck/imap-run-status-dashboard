@@ -356,6 +356,12 @@ class AssetsStatusTable(UIElem):
             "sortable": True,
         },
         {
+            "name": "missing_file",
+            "label": "Missing file",
+            "field": "missing_file",
+            "sortable": True,
+        },
+        {
             "name": "missing_files",
             "label": "Missing files",
             "field": "missing_files",

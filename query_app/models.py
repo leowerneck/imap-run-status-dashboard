@@ -40,6 +40,7 @@ class AppSettingsState(BaseModel):
         "tags",
         "notes",
         "skip_reason",
+        "missing_file",
         "missing_files",
     ] = "asset"
     sort_descending: bool = False

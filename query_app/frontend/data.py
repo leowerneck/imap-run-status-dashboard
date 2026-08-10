@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 import logging
+import re
 from time import perf_counter
 from typing import TypedDict
 from urllib.parse import quote, urlencode
@@ -59,6 +60,7 @@ class AssetStatusRow(TypedDict):
     update_timestamp: str
     status: str
     skip_reason: str
+    missing_file: str
     missing_files: str
     asset_url: str
     partition_url: str
@@ -457,6 +459,21 @@ def _text_metadata(entries: list[object]) -> dict[str, str]:
     return {entry.label: entry.text for entry in entries if hasattr(entry, "text")}
 
 
+def parse_missing_file(value: str) -> str:
+    """Extract the primary missing dependency from known skip messages."""
+    dependency = re.match(
+        r"^Not\s+enough\s+information\s+to\s+process\.\s+"
+        r"Missing\s+([A-Za-z0-9_]+)",
+        value,
+        flags=re.IGNORECASE,
+    )
+    if dependency is not None:
+        return dependency.group(1)
+    if re.match(r"^Missing\s+SPICE\s+files\b", value, flags=re.IGNORECASE):
+        return "SPICE"
+    return ""
+
+
 def _keep_latest(
     rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
     candidate: _ActivityRow,
@@ -505,6 +522,11 @@ def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusR
         "update_timestamp": activity.timestamp,
         "status": activity.status,
         "skip_reason": activity.skip_reason,
+        "missing_file": (
+            parse_missing_file(activity.missing_files)
+            if activity.status == PartitionCategory.SKIPPED.value
+            else ""
+        ),
         "missing_files": activity.missing_files,
         "asset_url": f"{asset_url}?view=overview",
         "partition_url": partition_url,

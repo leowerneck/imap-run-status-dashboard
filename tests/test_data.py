@@ -4,6 +4,7 @@ from unittest import TestCase
 from query_app.frontend.data import (
     AssetOption,
     _overlapping_asset_partition_keys,
+    parse_missing_file,
 )
 
 
@@ -33,3 +34,26 @@ class PartitionKeyReductionTests(TestCase):
                 (("second",), only_on_second),
             },
         )
+
+
+class MissingFileParsingTests(TestCase):
+    def test_dependency_message(self) -> None:
+        self.assertEqual(
+            parse_missing_file(
+                "Not enough information to process. Missing "
+                "ultra_l1a_45sensorpriority1de in range 2026-08-07"
+            ),
+            "ultra_l1a_45sensorpriority1de",
+        )
+
+    def test_supported_messages_may_contain_newlines(self) -> None:
+        self.assertEqual(
+            parse_missing_file(
+                "Not enough information\nto process. Missing\nmag_l1a_data"
+            ),
+            "mag_l1a_data",
+        )
+        self.assertEqual(parse_missing_file("Missing\nSPICE files for interval"), "SPICE")
+
+    def test_unknown_message_is_empty(self) -> None:
+        self.assertEqual(parse_missing_file("Dependency unavailable"), "")
