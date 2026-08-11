@@ -11,6 +11,17 @@ dependencies = [
     "sqlmodel>=0.0.39",
 ]
 
+[project.scripts]
+ariadne-codegen = "query_app.codegen:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["dagster_graphql_client*", "query_app*"]
+namespaces = true
+
 [dependency-groups]
 dev = [
     "ariadne-codegen>=0.18.0",

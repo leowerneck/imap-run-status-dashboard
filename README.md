@@ -80,7 +80,9 @@ uv sync --dev
 uv run ariadne-codegen
 ```
 
-The `remote_schema_url` setting in `pyproject.toml` uses `DAGSTER_BASE_URL`.
+The project entry point removes trailing slashes from `DAGSTER_BASE_URL` before
+the `remote_schema_url` setting in `pyproject.toml` is expanded, so both
+`https://dagster.example` and `https://dagster.example/` are supported.
 When schema introspection requires authentication, configure
 `remote_schema_headers` in `[tool.ariadne-codegen]` with the deployment's API
 token header. Generated files should not be edited directly; change the
