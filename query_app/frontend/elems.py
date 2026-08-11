@@ -1422,6 +1422,9 @@ class AssetsStatusView(UIElem):
                 self.data_source.load_recent_status_rows,
                 start=window_start,
                 end=window_end,
+                include_recent_activity=(
+                    self.timestamp_filtering is not TimestampFiltering.PARTITION_ONLY
+                ),
                 include_partition_ranges=(
                     self.timestamp_filtering is not TimestampFiltering.ACTIVE_ONLY
                 ),

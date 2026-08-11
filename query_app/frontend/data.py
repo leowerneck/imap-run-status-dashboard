@@ -145,6 +145,7 @@ class DagsterAssetsDataSource:
         *,
         start: datetime,
         end: datetime,
+        include_recent_activity: bool,
         include_partition_ranges: bool,
         assets: tuple[AssetOption, ...],
     ) -> list[AssetStatusRow]:
@@ -181,7 +182,7 @@ class DagsterAssetsDataSource:
             cursor: str | None = None
             run_records: list[object] = []
             page_size = run_page_size()
-            while True:
+            while include_recent_activity:
                 result = client.recent_asset_activity(
                     since=since,
                     until=until,
@@ -353,7 +354,7 @@ class DagsterAssetsDataSource:
             run_pages,
             runs,
             event_batches,
-            len(latest),
+            recent_row_count,
         )
         logger.info(
             "Dagster timing: native status classification %.3fs "
