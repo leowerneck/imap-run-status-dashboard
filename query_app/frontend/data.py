@@ -271,35 +271,66 @@ class DagsterAssetsDataSource:
                             asset_paths,
                         )
 
-            not_run_count = 0
-            for asset_path, partition in overlapping_keys:
-                if (asset_path, partition) not in latest:
-                    not_run_count += 1
-                    latest[(asset_path, partition)] = _ActivityRow(
-                        asset_path=asset_path,
-                        partition=partition,
-                        timestamp="",
-                        sort_timestamp=float("-inf"),
-                        status="not-run",
-                        updated_in_window=False,
-                    )
-
             activity_elapsed = perf_counter() - activity_started
-            reconcile_started = perf_counter()
-            if end >= datetime.now(UTC) - timedelta(minutes=5):
-                _reconcile_native_statuses(client, latest)
-            elif overlapping_keys:
-                _reconcile_native_statuses(client, latest, keys=overlapping_keys)
-            if overlapping_keys:
+
+            range_rows = {
+                key: _ActivityRow(
+                    asset_path=key[0],
+                    partition=key[1],
+                    timestamp="",
+                    sort_timestamp=float("-inf"),
+                    status=PartitionCategory.NOT_RUN.value,
+                    updated_in_window=False,
+                )
+                for key in overlapping_keys
+            }
+            not_run_count = len(overlapping_keys - set(latest))
+
+            native_started = perf_counter()
+            recent_native_keys = (
+                set(latest)
+                if end >= datetime.now(UTC) - timedelta(minutes=5)
+                else set(latest) & overlapping_keys
+            )
+            native_target_keys = recent_native_keys | overlapping_keys
+            native_by_asset = _load_native_statuses(client, native_target_keys)
+            _apply_native_statuses(
+                latest,
+                recent_native_keys,
+                native_by_asset,
+            )
+            _apply_native_statuses(
+                range_rows,
+                overlapping_keys,
+                native_by_asset,
+            )
+            native_elapsed = perf_counter() - native_started
+
+            detail_started = perf_counter()
+            detail_target_count = sum(
+                row.status
+                in {
+                    PartitionCategory.FAILED.value,
+                    PartitionCategory.NOT_RUN.value,
+                }
+                for row in range_rows.values()
+            )
+            if range_rows:
                 _reconcile_partition_runs(
                     client,
-                    latest,
+                    range_rows,
                     overlapping_keys,
                     window_start=since,
                     window_end=until,
                     dagster_source=dagster_source,
                 )
-            reconcile_elapsed = perf_counter() - reconcile_started
+            detail_elapsed = perf_counter() - detail_started
+
+            merge_started = perf_counter()
+            recent_row_count = len(latest)
+            for range_row in range_rows.values():
+                _keep_latest(latest, range_row, asset_paths)
+            merge_elapsed = perf_counter() - merge_started
 
         logger.info(
             "Dagster timing: recent activity %.3fs "
@@ -311,9 +342,26 @@ class DagsterAssetsDataSource:
             len(latest),
         )
         logger.info(
-            "Dagster timing: native status reconciliation %.3fs (%d assets)",
-            reconcile_elapsed,
-            len({asset_path for asset_path, _partition in latest}),
+            "Dagster timing: native status classification %.3fs "
+            "(%d assets, %d recent keys, %d partition-range keys)",
+            native_elapsed,
+            len({asset_path for asset_path, _partition in native_target_keys}),
+            len(recent_native_keys),
+            len(overlapping_keys),
+        )
+        logger.info(
+            "Dagster timing: partition detail resolution %.3fs "
+            "(%d rows requiring failed/not-run history)",
+            detail_elapsed,
+            detail_target_count,
+        )
+        logger.info(
+            "Dagster timing: branch merge %.3fs "
+            "(%d recent rows, %d partition-range rows, %d merged rows)",
+            merge_elapsed,
+            recent_row_count,
+            len(range_rows),
+            len(latest),
         )
 
         serialization_started = perf_counter()
@@ -581,19 +629,28 @@ def _row_from_activity(activity: _ActivityRow, ui_base_url: str) -> AssetStatusR
     }
 
 
-def _reconcile_native_statuses(
+def _load_native_statuses(
     client: DagsterGraphQLClient,
-    rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
-    *,
-    keys: set[tuple[tuple[str, ...], str]] | None = None,
-) -> None:
-    """Replace event heuristics with Dagster's current native status where known."""
-    target_keys = set(rows) if keys is None else keys
-    native_by_asset = get_native_partition_categories_batch(
+    keys: set[tuple[tuple[str, ...], str]],
+) -> dict[tuple[str, ...], dict[PartitionCategory, set[str]]]:
+    """Load native statuses once for both query branches."""
+    if not keys:
+        return {}
+    return get_native_partition_categories_batch(
         client,
-        {asset_path for asset_path, _partition in target_keys},
+        {asset_path for asset_path, _partition in keys},
         batch_size=asset_state_batch_size(),
     )
+
+
+def _apply_native_statuses(
+    rows: dict[tuple[tuple[str, ...], str], _ActivityRow],
+    target_keys: set[tuple[tuple[str, ...], str]],
+    native_by_asset: dict[
+        tuple[str, ...], dict[PartitionCategory, set[str]]
+    ],
+) -> None:
+    """Replace event heuristics with already-loaded native partition statuses."""
     for asset_path, native in native_by_asset.items():
         status_by_partition = {
             partition: category.value

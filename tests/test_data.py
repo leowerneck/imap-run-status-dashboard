@@ -3,9 +3,12 @@ from unittest import TestCase
 
 from query_app.frontend.data import (
     AssetOption,
+    _ActivityRow,
+    _apply_native_statuses,
     _overlapping_asset_partition_keys,
     parse_missing_file,
 )
+from partition_classifier import PartitionCategory
 
 
 class PartitionKeyReductionTests(TestCase):
@@ -57,3 +60,53 @@ class MissingFileParsingTests(TestCase):
 
     def test_unknown_message_is_empty(self) -> None:
         self.assertEqual(parse_missing_file("Dependency unavailable"), "")
+
+
+class NativeStatusApplicationTests(TestCase):
+    def test_native_status_classifies_partition_range_seed(self) -> None:
+        key = (("asset",), "partition")
+        rows = {
+            key: _ActivityRow(
+                asset_path=key[0],
+                partition=key[1],
+                timestamp="",
+                sort_timestamp=float("-inf"),
+                status=PartitionCategory.NOT_RUN.value,
+            )
+        }
+        native = {
+            key[0]: {
+                PartitionCategory.MATERIALIZED: {key[1]},
+                PartitionCategory.MATERIALIZING: set(),
+                PartitionCategory.FAILED: set(),
+            }
+        }
+
+        _apply_native_statuses(rows, {key}, native)
+
+        self.assertEqual(rows[key].status, PartitionCategory.MATERIALIZED.value)
+
+    def test_native_unmaterialized_retracts_run_level_failure_inference(self) -> None:
+        key = (("asset",), "partition")
+        rows = {
+            key: _ActivityRow(
+                asset_path=key[0],
+                partition=key[1],
+                timestamp="2026-08-10T00:00:00+00:00",
+                sort_timestamp=1.0,
+                status=PartitionCategory.FAILED.value,
+                attempt_id="inferred-attempt",
+            )
+        }
+        native = {
+            key[0]: {
+                PartitionCategory.MATERIALIZED: set(),
+                PartitionCategory.MATERIALIZING: set(),
+                PartitionCategory.FAILED: set(),
+            }
+        }
+
+        _apply_native_statuses(rows, {key}, native)
+
+        self.assertEqual(rows[key].status, PartitionCategory.NOT_RUN.value)
+        self.assertIsNone(rows[key].attempt_id)
