@@ -40,7 +40,11 @@ export DAGSTER_ASSET_STATE_BATCH_SIZE=100
 export DAGSTER_RUN_PAGE_SIZE=500
 export DAGSTER_RUN_EVENT_BATCH_SIZE=100
 export DAGSTER_RUN_EVENT_WORKERS=4
+export DAGSTER_NATIVE_STATUS_MODE=pair
 ```
+
+Set `DAGSTER_NATIVE_STATUS_MODE=aggregate` to fall back to Dagster's complete
+per-asset partition-status response instead of targeted asset/partition queries.
 
 ## Raw partition classification
 

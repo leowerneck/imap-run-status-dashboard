@@ -16,6 +16,15 @@ from .asset_partition_history import (
     AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesTextMetadataEntry,
     AssetPartitionHistoryAssetOrErrorAssetNotFoundError,
 )
+from .asset_partition_pair_states import (
+    AssetPartitionPairStates,
+    AssetPartitionPairStatesAssetNodes,
+    AssetPartitionPairStatesAssetNodesAssetKey,
+    AssetPartitionPairStatesAssetNodesLatestMaterializationByPartition,
+    AssetPartitionPairStatesAssetNodesLatestMaterializationByPartitionAssetKey,
+    AssetPartitionPairStatesAssetNodesLatestRunForPartition,
+    AssetPartitionPairStatesAssetNodesLatestRunForPartitionAssetSelection,
+)
 from .asset_partition_state import (
     AssetPartitionState,
     AssetPartitionStateAssetNodeOrErrorAssetNode,
@@ -236,6 +245,13 @@ __all__ = [
     "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesMetadataEntry",
     "AssetPartitionHistoryAssetOrErrorAssetAssetEventHistoryResultsObservationEventMetadataEntriesTextMetadataEntry",
     "AssetPartitionHistoryAssetOrErrorAssetNotFoundError",
+    "AssetPartitionPairStates",
+    "AssetPartitionPairStatesAssetNodes",
+    "AssetPartitionPairStatesAssetNodesAssetKey",
+    "AssetPartitionPairStatesAssetNodesLatestMaterializationByPartition",
+    "AssetPartitionPairStatesAssetNodesLatestMaterializationByPartitionAssetKey",
+    "AssetPartitionPairStatesAssetNodesLatestRunForPartition",
+    "AssetPartitionPairStatesAssetNodesLatestRunForPartitionAssetSelection",
     "AssetPartitionState",
     "AssetPartitionStateAssetNodeOrErrorAssetNode",
     "AssetPartitionStateAssetNodeOrErrorAssetNodeAssetKey",

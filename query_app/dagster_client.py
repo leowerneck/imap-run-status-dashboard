@@ -51,6 +51,15 @@ def run_event_workers() -> int:
     return _positive_int("DAGSTER_RUN_EVENT_WORKERS", DEFAULT_RUN_EVENT_WORKERS)
 
 
+def native_status_mode() -> str:
+    value = os.getenv("DAGSTER_NATIVE_STATUS_MODE", "pair")
+    if value not in {"pair", "aggregate"}:
+        raise ValueError(
+            "DAGSTER_NATIVE_STATUS_MODE must be either 'pair' or 'aggregate'"
+        )
+    return value
+
+
 class RetryingDagsterGraphQLClient(DagsterGraphQLClient):
     """Retry read timeouts for the application's read-only GraphQL operations."""
 

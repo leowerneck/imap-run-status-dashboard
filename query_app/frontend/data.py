@@ -21,6 +21,7 @@ from dagster_graphql_client.partition_run_events import (
     PartitionRunEventsRunsOrErrorRuns as PartitionRunEvents,
     PartitionRunEventsRunsOrErrorRunsResultsEventConnectionEventsRunFailureEvent as BatchRunFailureEvent,
 )
+from dagster_graphql_client.input_types import AssetKeyInput
 from dagster_graphql_client.recent_asset_activity import (
     RecentAssetActivityRunsOrErrorRuns as RecentRuns,
 )
@@ -38,6 +39,7 @@ from query_app.event_identity import make_attempt_id, make_event_id, make_run_ev
 from query_app.dagster_client import (
     asset_state_batch_size,
     create_dagster_client,
+    native_status_mode,
     run_event_batch_size,
     run_event_workers,
     run_page_size,
@@ -287,13 +289,25 @@ class DagsterAssetsDataSource:
             not_run_count = len(overlapping_keys - set(latest))
 
             native_started = perf_counter()
-            recent_native_keys = (
-                set(latest)
-                if end >= datetime.now(UTC) - timedelta(minutes=5)
-                else set(latest) & overlapping_keys
-            )
+            recent_native_keys = set(latest) & overlapping_keys
+            if end >= datetime.now(UTC) - timedelta(minutes=5):
+                recent_native_keys.update(
+                    key
+                    for key, row in latest.items()
+                    if row.event_scope is None
+                    and row.status
+                    in {
+                        PartitionCategory.FAILED.value,
+                        PartitionCategory.MATERIALIZING.value,
+                    }
+                )
             native_target_keys = recent_native_keys | overlapping_keys
-            native_by_asset = _load_native_statuses(client, native_target_keys)
+            status_mode = native_status_mode()
+            native_by_asset = (
+                self.load_pair_native_statuses(native_target_keys)
+                if status_mode == "pair"
+                else _load_native_statuses(client, native_target_keys)
+            )
             _apply_native_statuses(
                 latest,
                 recent_native_keys,
@@ -343,8 +357,9 @@ class DagsterAssetsDataSource:
         )
         logger.info(
             "Dagster timing: native status classification %.3fs "
-            "(%d assets, %d recent keys, %d partition-range keys)",
+            "(mode=%s, %d assets, %d recent keys, %d partition-range keys)",
             native_elapsed,
+            status_mode,
             len({asset_path for asset_path, _partition in native_target_keys}),
             len(recent_native_keys),
             len(overlapping_keys),
@@ -410,6 +425,92 @@ class DagsterAssetsDataSource:
             for batch_result in executor.map(load_batch, batches):
                 events_by_run.update(batch_result)
         return events_by_run
+
+    def load_pair_native_statuses(
+        self,
+        keys: set[tuple[tuple[str, ...], str]],
+    ) -> dict[tuple[str, ...], dict[PartitionCategory, set[str]]]:
+        """Reconstruct native-like statuses using pair-oriented GraphQL fields."""
+        assets_by_partition: dict[str, list[tuple[str, ...]]] = {}
+        for asset_path, partition in keys:
+            assets_by_partition.setdefault(partition, []).append(asset_path)
+
+        batch_size = asset_state_batch_size()
+        tasks = [
+            (partition, asset_paths[index : index + batch_size])
+            for partition, asset_paths in assets_by_partition.items()
+            for index in range(0, len(asset_paths), batch_size)
+        ]
+        result = {
+            asset_path: {
+                PartitionCategory.MATERIALIZED: set[str](),
+                PartitionCategory.MATERIALIZING: set[str](),
+                PartitionCategory.FAILED: set[str](),
+            }
+            for asset_path, _partition in keys
+        }
+        if not tasks:
+            return result
+
+        def load_task(
+            task: tuple[str, list[tuple[str, ...]]],
+        ) -> list[tuple[tuple[str, ...], str, PartitionCategory | None]]:
+            partition, asset_paths = task
+            with self._client() as pair_client:
+                nodes = pair_client.asset_partition_pair_states(
+                    asset_keys=[
+                        AssetKeyInput(path=list(asset_path))
+                        for asset_path in asset_paths
+                    ],
+                    partitions=[partition],
+                    partition=partition,
+                ).asset_nodes
+            states: list[
+                tuple[tuple[str, ...], str, PartitionCategory | None]
+            ] = []
+            for node in nodes:
+                materialization = next(
+                    iter(node.latest_materialization_by_partition),
+                    None,
+                )
+                materialization_time = (
+                    _dagster_timestamp_sort_key(materialization.timestamp)
+                    if materialization is not None
+                    else float("-inf")
+                )
+                latest_run = node.latest_run_for_partition
+                run_time = (
+                    latest_run.update_time
+                    if latest_run is not None and latest_run.update_time is not None
+                    else float("-inf")
+                )
+                category: PartitionCategory | None = None
+                if (
+                    latest_run is not None
+                    and run_time >= materialization_time
+                    and latest_run.status in ACTIVE_RUN_STATUSES
+                ):
+                    category = PartitionCategory.MATERIALIZING
+                elif (
+                    latest_run is not None
+                    and run_time >= materialization_time
+                    and latest_run.status is RunStatus.FAILURE
+                ):
+                    category = PartitionCategory.FAILED
+                elif materialization is not None:
+                    category = PartitionCategory.MATERIALIZED
+                states.append((tuple(node.asset_key.path), partition, category))
+            return states
+
+        with ThreadPoolExecutor(
+            max_workers=min(run_event_workers(), len(tasks)),
+            thread_name_prefix="dagster-pair-status",
+        ) as executor:
+            for states in executor.map(load_task, tasks):
+                for asset_path, partition, category in states:
+                    if category is not None:
+                        result[asset_path][category].add(partition)
+        return result
 
 
 def _overlapping_asset_partition_keys(

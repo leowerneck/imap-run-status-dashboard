@@ -2,6 +2,7 @@ from typing import Any, Optional, Union
 
 from .all_asset_definitions import AllAssetDefinitions
 from .asset_partition_history import AssetPartitionHistory
+from .asset_partition_pair_states import AssetPartitionPairStates
 from .asset_partition_state import AssetPartitionState
 from .asset_partition_states import AssetPartitionStates
 from .asset_records import AssetRecords
@@ -116,6 +117,52 @@ class DagsterGraphQLClient(BaseClient):
         )
         data = self.get_data(response)
         return AssetPartitionHistory.model_validate(data)
+
+    def asset_partition_pair_states(
+        self,
+        asset_keys: list[AssetKeyInput],
+        partitions: list[str],
+        partition: str,
+        **kwargs: Any,
+    ) -> AssetPartitionPairStates:
+        query = gql("""
+            query AssetPartitionPairStates($assetKeys: [AssetKeyInput!]!, $partitions: [String!]!, $partition: String!) {
+              assetNodes(assetKeys: $assetKeys) {
+                assetKey {
+                  path
+                }
+                latestMaterializationByPartition(partitions: $partitions) {
+                  runId
+                  timestamp
+                  partition
+                  assetKey {
+                    path
+                  }
+                }
+                latestRunForPartition(partition: $partition) {
+                  runId
+                  status
+                  updateTime
+                  assetSelection {
+                    path
+                  }
+                }
+              }
+            }
+            """)
+        variables: dict[str, object] = {
+            "assetKeys": asset_keys,
+            "partitions": partitions,
+            "partition": partition,
+        }
+        response = self.execute(
+            query=query,
+            operation_name="AssetPartitionPairStates",
+            variables=variables,
+            **kwargs,
+        )
+        data = self.get_data(response)
+        return AssetPartitionPairStates.model_validate(data)
 
     def asset_partition_state(
         self, asset_key: AssetKeyInput, **kwargs: Any

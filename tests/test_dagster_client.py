@@ -10,6 +10,7 @@ from query_app.dagster_client import (
     asset_state_batch_size,
     graphql_max_attempts,
     graphql_timeout_seconds,
+    native_status_mode,
     run_event_batch_size,
     run_event_workers,
     run_page_size,
@@ -25,6 +26,7 @@ class DagsterClientConfigurationTests(TestCase):
             self.assertEqual(run_page_size(), 500)
             self.assertEqual(run_event_batch_size(), 100)
             self.assertEqual(run_event_workers(), 4)
+            self.assertEqual(native_status_mode(), "pair")
 
     def test_environment_overrides(self) -> None:
         with patch.dict(
@@ -36,6 +38,7 @@ class DagsterClientConfigurationTests(TestCase):
                 "DAGSTER_RUN_PAGE_SIZE": "400",
                 "DAGSTER_RUN_EVENT_BATCH_SIZE": "80",
                 "DAGSTER_RUN_EVENT_WORKERS": "6",
+                "DAGSTER_NATIVE_STATUS_MODE": "aggregate",
             },
             clear=True,
         ):
@@ -45,6 +48,7 @@ class DagsterClientConfigurationTests(TestCase):
             self.assertEqual(run_page_size(), 400)
             self.assertEqual(run_event_batch_size(), 80)
             self.assertEqual(run_event_workers(), 6)
+            self.assertEqual(native_status_mode(), "aggregate")
 
     def test_invalid_values_are_rejected(self) -> None:
         variables = {
@@ -54,6 +58,7 @@ class DagsterClientConfigurationTests(TestCase):
             "DAGSTER_RUN_PAGE_SIZE": "0",
             "DAGSTER_RUN_EVENT_BATCH_SIZE": "bad",
             "DAGSTER_RUN_EVENT_WORKERS": "-2",
+            "DAGSTER_NATIVE_STATUS_MODE": "other",
         }
         functions = {
             "DAGSTER_GRAPHQL_TIMEOUT_SECONDS": graphql_timeout_seconds,
@@ -62,6 +67,7 @@ class DagsterClientConfigurationTests(TestCase):
             "DAGSTER_RUN_PAGE_SIZE": run_page_size,
             "DAGSTER_RUN_EVENT_BATCH_SIZE": run_event_batch_size,
             "DAGSTER_RUN_EVENT_WORKERS": run_event_workers,
+            "DAGSTER_NATIVE_STATUS_MODE": native_status_mode,
         }
         for name, value in variables.items():
             with self.subTest(name=name), patch.dict(
