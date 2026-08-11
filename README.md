@@ -6,19 +6,20 @@ A dashboard to query the Dagster API and display the status of IMAP processing r
 
 Configure environment variables for the Dagster endpoint
 and local application database.
-It should be enough to set only `DAGSTER_BASE_URL` and `QUERY_APP_DB_SUFFIX`
+It should be enough to set only `DAGSTER_BASE_URL`
 to get started.
 
 `DAGSTER_BASE_URL` is used for both GraphQL requests and links back to the
-Dagster UI. Alternatively, set `DAGSTER_GRAPHQL_URL` to the complete GraphQL
-endpoint. Set `DAGSTER_API_TOKEN` as well when the deployment requires a
-Dagster Cloud API token.
+Dagster UI.
+It is the same URL you use to access the Dagster home page.
 
 By default, application settings, tags, and notes are stored in
 `app/query_app_<QUERY_APP_DB_SUFFIX>.db`. Set a distinct
 `QUERY_APP_DB_SUFFIX` for each Dagster deployment that uses the default
 location. To use another SQLite file or database entirely, set
 `QUERY_APP_DB_URL` instead.
+If you're only going to be using a single Dagster deployment, then it
+isn't necessary to set any DB env vars to get started.
 
 Start the dashboard:
 
