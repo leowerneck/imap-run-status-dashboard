@@ -10,6 +10,9 @@ from query_app.dagster_client import (
     asset_state_batch_size,
     graphql_max_attempts,
     graphql_timeout_seconds,
+    run_event_batch_size,
+    run_event_workers,
+    run_page_size,
 )
 
 
@@ -19,6 +22,9 @@ class DagsterClientConfigurationTests(TestCase):
             self.assertEqual(graphql_timeout_seconds(), 30.0)
             self.assertEqual(graphql_max_attempts(), 2)
             self.assertEqual(asset_state_batch_size(), 100)
+            self.assertEqual(run_page_size(), 500)
+            self.assertEqual(run_event_batch_size(), 100)
+            self.assertEqual(run_event_workers(), 4)
 
     def test_environment_overrides(self) -> None:
         with patch.dict(
@@ -27,23 +33,35 @@ class DagsterClientConfigurationTests(TestCase):
                 "DAGSTER_GRAPHQL_TIMEOUT_SECONDS": "45.5",
                 "DAGSTER_GRAPHQL_MAX_ATTEMPTS": "3",
                 "DAGSTER_ASSET_STATE_BATCH_SIZE": "75",
+                "DAGSTER_RUN_PAGE_SIZE": "400",
+                "DAGSTER_RUN_EVENT_BATCH_SIZE": "80",
+                "DAGSTER_RUN_EVENT_WORKERS": "6",
             },
             clear=True,
         ):
             self.assertEqual(graphql_timeout_seconds(), 45.5)
             self.assertEqual(graphql_max_attempts(), 3)
             self.assertEqual(asset_state_batch_size(), 75)
+            self.assertEqual(run_page_size(), 400)
+            self.assertEqual(run_event_batch_size(), 80)
+            self.assertEqual(run_event_workers(), 6)
 
     def test_invalid_values_are_rejected(self) -> None:
         variables = {
             "DAGSTER_GRAPHQL_TIMEOUT_SECONDS": "0",
             "DAGSTER_GRAPHQL_MAX_ATTEMPTS": "nope",
             "DAGSTER_ASSET_STATE_BATCH_SIZE": "-1",
+            "DAGSTER_RUN_PAGE_SIZE": "0",
+            "DAGSTER_RUN_EVENT_BATCH_SIZE": "bad",
+            "DAGSTER_RUN_EVENT_WORKERS": "-2",
         }
         functions = {
             "DAGSTER_GRAPHQL_TIMEOUT_SECONDS": graphql_timeout_seconds,
             "DAGSTER_GRAPHQL_MAX_ATTEMPTS": graphql_max_attempts,
             "DAGSTER_ASSET_STATE_BATCH_SIZE": asset_state_batch_size,
+            "DAGSTER_RUN_PAGE_SIZE": run_page_size,
+            "DAGSTER_RUN_EVENT_BATCH_SIZE": run_event_batch_size,
+            "DAGSTER_RUN_EVENT_WORKERS": run_event_workers,
         }
         for name, value in variables.items():
             with self.subTest(name=name), patch.dict(

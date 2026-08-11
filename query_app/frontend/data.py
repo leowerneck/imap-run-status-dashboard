@@ -1,6 +1,7 @@
 """Typed data access and view models for the asset-status UI."""
 
 from dataclasses import dataclass, replace
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 import logging
 import re
@@ -34,7 +35,13 @@ from partition_classifier import (
 )
 
 from query_app.event_identity import make_attempt_id, make_event_id, make_run_event_id
-from query_app.dagster_client import asset_state_batch_size, create_dagster_client
+from query_app.dagster_client import (
+    asset_state_batch_size,
+    create_dagster_client,
+    run_event_batch_size,
+    run_event_workers,
+    run_page_size,
+)
 
 from .partition_time import partition_overlaps_window
 
@@ -148,7 +155,7 @@ class DagsterAssetsDataSource:
         latest: dict[tuple[tuple[str, ...], str], _ActivityRow] = {}
         run_pages = 0
         runs = 0
-        event_pages = 0
+        event_batches = 0
         partition_filter_started = perf_counter()
         overlapping_keys, unique_partition_count, matching_partition_count = (
             _overlapping_asset_partition_keys(
@@ -170,13 +177,14 @@ class DagsterAssetsDataSource:
         activity_started = perf_counter()
         with self._client() as client:
             cursor: str | None = None
+            run_records: list[object] = []
+            page_size = run_page_size()
             while True:
                 result = client.recent_asset_activity(
                     since=since,
                     until=until,
                     cursor=cursor,
-                    limit=RUN_PAGE_SIZE,
-                    event_limit=EVENT_PAGE_SIZE,
+                    limit=page_size,
                 ).runs_or_error
                 if not isinstance(result, RecentRuns):
                     raise RuntimeError(result.message)
@@ -184,95 +192,84 @@ class DagsterAssetsDataSource:
                     break
                 run_pages += 1
                 runs += len(result.results)
-
-                for run_record in result.results:
-                    partition = next(
-                        (
-                            tag.value
-                            for tag in run_record.tags
-                            if tag.key == "dagster/partition"
-                        ),
-                        "",
-                    )
-                    events = list(run_record.event_connection.events)
-                    event_cursor = run_record.event_connection.cursor
-                    has_more = run_record.event_connection.has_more
-                    while has_more:
-                        event_pages += 1
-                        continuation = client.run_asset_activity(
-                            run_id=run_record.run_id,
-                            cursor=event_cursor,
-                            limit=EVENT_PAGE_SIZE,
-                        ).run_or_error
-                        if not isinstance(continuation, ActivityRun):
-                            raise RuntimeError(continuation.message)
-                        connection = continuation.event_connection
-                        events.extend(connection.events)
-                        if connection.cursor == event_cursor:
-                            break
-                        event_cursor = connection.cursor
-                        has_more = connection.has_more
-
-                    terminal_keys: set[tuple[tuple[str, ...], str]] = set()
-                    for event in events:
-                        activity = _activity_from_event(
-                            event,
-                            partition,
-                            window_start=since,
-                            window_end=until,
-                            dagster_source=dagster_source,
-                        )
-                        if activity is not None:
-                            terminal_keys.add((activity.asset_path, activity.partition))
-                            _keep_latest(latest, activity, asset_paths)
-
-                    if (
-                        run_record.status in ACTIVE_RUN_STATUSES
-                        or run_record.status is RunStatus.FAILURE
-                    ):
-                        planned_paths = {
-                            tuple(event.asset_key.path)
-                            for event in events
-                            if event.typename__ == "AssetMaterializationPlannedEvent"
-                            and event.asset_key is not None
-                        }
-                        selected_paths = {
-                            tuple(selection.path)
-                            for selection in run_record.asset_selection or []
-                        }
-                        for path in planned_paths | selected_paths:
-                            if (path, partition) in terminal_keys:
-                                continue
-                            updated = run_record.update_time or since
-                            inferred_status = (
-                                "failed"
-                                if run_record.status is RunStatus.FAILURE
-                                else "materializing"
-                            )
-                            _keep_latest(
-                                latest,
-                                _ActivityRow(
-                                    asset_path=path,
-                                    partition=partition,
-                                    timestamp=_format_unix_seconds(updated),
-                                    sort_timestamp=updated,
-                                    status=inferred_status,
-                                    attempt_id=make_attempt_id(
-                                        dagster_source=dagster_source,
-                                        run_id=run_record.run_id,
-                                        asset_path=path,
-                                        partition=partition,
-                                    ),
-                                    run_id=run_record.run_id,
-                                    updated_in_window=since <= updated <= until,
-                                ),
-                                asset_paths,
-                            )
+                run_records.extend(result.results)
 
                 next_cursor = result.results[-1].run_id
-                if len(result.results) < RUN_PAGE_SIZE or next_cursor == cursor:
+                if len(result.results) < page_size or next_cursor == cursor:
                     break
                 cursor = next_cursor
+
+            batch_size = run_event_batch_size()
+            event_batches = (len(run_records) + batch_size - 1) // batch_size
+            events_by_run = self._load_run_events_concurrently(
+                [run_record.run_id for run_record in run_records],
+                batch_size=batch_size,
+            )
+            for run_record in run_records:
+                partition = next(
+                    (
+                        tag.value
+                        for tag in run_record.tags
+                        if tag.key == "dagster/partition"
+                    ),
+                    "",
+                )
+                events = events_by_run.get(run_record.run_id, [])
+                terminal_keys: set[tuple[tuple[str, ...], str]] = set()
+                for event in events:
+                    activity = _activity_from_event(
+                        event,
+                        partition,
+                        window_start=since,
+                        window_end=until,
+                        dagster_source=dagster_source,
+                    )
+                    if activity is not None:
+                        terminal_keys.add((activity.asset_path, activity.partition))
+                        _keep_latest(latest, activity, asset_paths)
+
+                if (
+                    run_record.status in ACTIVE_RUN_STATUSES
+                    or run_record.status is RunStatus.FAILURE
+                ):
+                    planned_paths = {
+                        tuple(event.asset_key.path)
+                        for event in events
+                        if event.typename__ == "AssetMaterializationPlannedEvent"
+                        and event.asset_key is not None
+                    }
+                    selected_paths = {
+                        tuple(selection.path)
+                        for selection in run_record.asset_selection or []
+                    }
+                    for path in planned_paths | selected_paths:
+                        if (path, partition) in terminal_keys:
+                            continue
+                        updated = run_record.update_time or since
+                        inferred_status = (
+                            "failed"
+                            if run_record.status is RunStatus.FAILURE
+                            else "materializing"
+                        )
+                        _keep_latest(
+                            latest,
+                            _ActivityRow(
+                                asset_path=path,
+                                partition=partition,
+                                timestamp=_format_unix_seconds(updated),
+                                sort_timestamp=updated,
+                                status=inferred_status,
+                                attempt_id=make_attempt_id(
+                                    dagster_source=dagster_source,
+                                    run_id=run_record.run_id,
+                                    asset_path=path,
+                                    partition=partition,
+                                ),
+                                run_id=run_record.run_id,
+                                updated_in_window=since <= updated <= until,
+                            ),
+                            asset_paths,
+                        )
 
             not_run_count = 0
             for asset_path, partition in overlapping_keys:
@@ -306,11 +303,11 @@ class DagsterAssetsDataSource:
 
         logger.info(
             "Dagster timing: recent activity %.3fs "
-            "(%d run pages, %d runs, %d continuation event pages, %d active rows)",
+            "(%d run pages, %d runs, %d concurrent event batches, %d active rows)",
             activity_elapsed,
             run_pages,
             runs,
-            event_pages,
+            event_batches,
             len(latest),
         )
         logger.info(
@@ -339,6 +336,32 @@ class DagsterAssetsDataSource:
     @staticmethod
     def _client() -> DagsterGraphQLClient:
         return create_dagster_client(url=graphql_url(), headers=client_headers())
+
+    def _load_run_events_concurrently(
+        self,
+        run_ids: list[str],
+        *,
+        batch_size: int,
+    ) -> dict[str, list[object]]:
+        batches = [
+            run_ids[index : index + batch_size]
+            for index in range(0, len(run_ids), batch_size)
+        ]
+        if not batches:
+            return {}
+
+        def load_batch(batch: list[str]) -> dict[str, list[object]]:
+            with self._client() as batch_client:
+                return _load_run_events_batch(batch_client, batch)
+
+        events_by_run: dict[str, list[object]] = {}
+        with ThreadPoolExecutor(
+            max_workers=min(run_event_workers(), len(batches)),
+            thread_name_prefix="dagster-events",
+        ) as executor:
+            for batch_result in executor.map(load_batch, batches):
+                events_by_run.update(batch_result)
+        return events_by_run
 
 
 def _overlapping_asset_partition_keys(

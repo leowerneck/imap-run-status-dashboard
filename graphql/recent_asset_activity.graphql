@@ -3,7 +3,6 @@ query RecentAssetActivity(
   $until: Float!
   $cursor: String
   $limit: Int!
-  $eventLimit: Int!
 ) {
   runsOrError(
     filter: {updatedAfter: $since, updatedBefore: $until}
@@ -22,62 +21,6 @@ query RecentAssetActivity(
         }
         assetSelection {
           path
-        }
-        eventConnection(limit: $eventLimit) {
-          events {
-            __typename
-            ... on MaterializationEvent {
-              runId
-              stepKey
-              timestamp
-              partition
-              assetKey {
-                path
-              }
-            }
-            ... on FailedToMaterializeEvent {
-              runId
-              stepKey
-              timestamp
-              partition
-              assetKey {
-                path
-              }
-              materializationFailureType
-              materializationFailureReason
-              metadataEntries {
-                __typename
-                label
-                ... on TextMetadataEntry {
-                  text
-                }
-              }
-            }
-            ... on ObservationEvent {
-              runId
-              stepKey
-              timestamp
-              partition
-              assetKey {
-                path
-              }
-              metadataEntries {
-                __typename
-                label
-                ... on TextMetadataEntry {
-                  text
-                }
-              }
-            }
-            ... on AssetMaterializationPlannedEvent {
-              timestamp
-              assetKey {
-                path
-              }
-            }
-          }
-          cursor
-          hasMore
         }
       }
     }

@@ -16,6 +16,9 @@ logger = logging.getLogger("uvicorn.error.query_app.dagster_client")
 DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 2
 DEFAULT_ASSET_STATE_BATCH_SIZE = 100
+DEFAULT_RUN_PAGE_SIZE = 500
+DEFAULT_RUN_EVENT_BATCH_SIZE = 100
+DEFAULT_RUN_EVENT_WORKERS = 4
 
 
 def graphql_timeout_seconds() -> float:
@@ -32,6 +35,20 @@ def asset_state_batch_size() -> int:
     return _positive_int(
         "DAGSTER_ASSET_STATE_BATCH_SIZE", DEFAULT_ASSET_STATE_BATCH_SIZE
     )
+
+
+def run_page_size() -> int:
+    return _positive_int("DAGSTER_RUN_PAGE_SIZE", DEFAULT_RUN_PAGE_SIZE)
+
+
+def run_event_batch_size() -> int:
+    return _positive_int(
+        "DAGSTER_RUN_EVENT_BATCH_SIZE", DEFAULT_RUN_EVENT_BATCH_SIZE
+    )
+
+
+def run_event_workers() -> int:
+    return _positive_int("DAGSTER_RUN_EVENT_WORKERS", DEFAULT_RUN_EVENT_WORKERS)
 
 
 class RetryingDagsterGraphQLClient(DagsterGraphQLClient):

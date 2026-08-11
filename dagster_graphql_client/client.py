@@ -472,12 +472,11 @@ class DagsterGraphQLClient(BaseClient):
         since: float,
         until: float,
         limit: int,
-        event_limit: int,
         cursor: Union[Optional[str], UnsetType] = UNSET,
         **kwargs: Any,
     ) -> RecentAssetActivity:
         query = gql("""
-            query RecentAssetActivity($since: Float!, $until: Float!, $cursor: String, $limit: Int!, $eventLimit: Int!) {
+            query RecentAssetActivity($since: Float!, $until: Float!, $cursor: String, $limit: Int!) {
               runsOrError(
                 filter: {updatedAfter: $since, updatedBefore: $until}
                 cursor: $cursor
@@ -496,62 +495,6 @@ class DagsterGraphQLClient(BaseClient):
                     assetSelection {
                       path
                     }
-                    eventConnection(limit: $eventLimit) {
-                      events {
-                        __typename
-                        ... on MaterializationEvent {
-                          runId
-                          stepKey
-                          timestamp
-                          partition
-                          assetKey {
-                            path
-                          }
-                        }
-                        ... on FailedToMaterializeEvent {
-                          runId
-                          stepKey
-                          timestamp
-                          partition
-                          assetKey {
-                            path
-                          }
-                          materializationFailureType
-                          materializationFailureReason
-                          metadataEntries {
-                            __typename
-                            label
-                            ... on TextMetadataEntry {
-                              text
-                            }
-                          }
-                        }
-                        ... on ObservationEvent {
-                          runId
-                          stepKey
-                          timestamp
-                          partition
-                          assetKey {
-                            path
-                          }
-                          metadataEntries {
-                            __typename
-                            label
-                            ... on TextMetadataEntry {
-                              text
-                            }
-                          }
-                        }
-                        ... on AssetMaterializationPlannedEvent {
-                          timestamp
-                          assetKey {
-                            path
-                          }
-                        }
-                      }
-                      cursor
-                      hasMore
-                    }
                   }
                 }
                 ... on InvalidPipelineRunsFilterError {
@@ -569,7 +512,6 @@ class DagsterGraphQLClient(BaseClient):
             "until": until,
             "cursor": cursor,
             "limit": limit,
-            "eventLimit": event_limit,
         }
         response = self.execute(
             query=query,
